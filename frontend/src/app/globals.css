@@ -1,0 +1,211 @@
+@import "tailwindcss";
+
+/* ============================================================
+   2026 DESIGN SYSTEM — Inspired by Cursor, Linear, Vercel, Zed
+   Geist font is loaded via Next.js next/font/google in layout.tsx
+   ============================================================ */
+
+
+:root {
+  /* Surfaces — layered near-black, NOT pure black */
+  --bg-base:        #0a0a0b;   /* App root — deepest layer */
+  --bg-surface:     #0f0f10;   /* Sidebar, panels */
+  --bg-elevated:    #141415;   /* Tab bars, input fields */
+  --bg-overlay:     #1a1a1c;   /* Hover states, dropdowns */
+  --bg-selected:    #1e1e20;   /* Active tabs, selected rows */
+
+  /* Borders — hairline only, never chunky */
+  --border-subtle:  rgba(255,255,255,0.055);  /* Default panel separators */
+  --border-medium:  rgba(255,255,255,0.09);   /* Focused/hover borders */
+  --border-strong:  rgba(255,255,255,0.15);   /* Active elements */
+
+  /* Typography */
+  --text-primary:   #f0f0f0;   /* Main content */
+  --text-secondary: #a0a0a8;   /* Labels, metadata */
+  --text-muted:     #5c5c66;   /* Placeholders, disabled */
+  --text-accent:    #ffffff;   /* Pure white for highlights */
+
+  /* Accent — used SPARINGLY, only for active/focus states */
+  --accent:         #6366f1;   /* Indigo — Linear/Raycast */
+  --accent-glow:    rgba(99,102,241,0.15);
+  --accent-dim:     rgba(99,102,241,0.08);
+
+  /* Status colors */
+  --green:  #22c55e;
+  --red:    #ef4444;
+  --yellow: #eab308;
+  --blue:   #3b82f6;
+
+  /* Radii */
+  --radius-sm:  4px;
+  --radius-md:  6px;
+  --radius-lg:  10px;
+  --radius-xl:  14px;
+
+  /* Transitions */
+  --ease:        cubic-bezier(0.4, 0, 0.2, 1);
+  --duration-xs: 100ms;
+  --duration-sm: 150ms;
+  --duration-md: 200ms;
+}
+
+/* ======= RESET & BASE ======= */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  height: 100%;
+}
+
+body {
+  height: 100%;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* ======= TYPOGRAPHY ======= */
+h1, h2, h3, h4, h5, h6 {
+  font-family: var(--font-geist-sans), sans-serif;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+}
+
+code, pre, kbd {
+  font-family: var(--font-geist-mono), 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+}
+
+/* ======= BUTTONS ======= */
+
+/* Primary — solid white, Vercel-style */
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  font-family: 'Geist', sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  color: #000;
+  background: #fff;
+  border: none;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background var(--duration-sm) var(--ease),
+              transform var(--duration-xs) var(--ease);
+  white-space: nowrap;
+  user-select: none;
+}
+.btn-primary:hover  { background: #e8e8e8; }
+.btn-primary:active { transform: scale(0.97); }
+.btn-primary:disabled { opacity: 0.35; cursor: not-allowed; }
+
+/* Ghost — transparent with border */
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  font-family: 'Geist', sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: all var(--duration-sm) var(--ease);
+  white-space: nowrap;
+  user-select: none;
+}
+.btn-ghost:hover  { background: var(--bg-overlay); color: var(--text-primary); border-color: var(--border-subtle); }
+.btn-ghost:active { transform: scale(0.97); }
+
+/* Icon button */
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: all var(--duration-sm) var(--ease);
+}
+.btn-icon:hover  { background: var(--bg-overlay); color: var(--text-primary); }
+.btn-icon:active { transform: scale(0.92); }
+
+/* ======= INPUTS ======= */
+.input-modern {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  font-family: 'Geist', sans-serif;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  outline: none;
+  transition: border-color var(--duration-sm) var(--ease);
+}
+.input-modern::placeholder { color: var(--text-muted); }
+.input-modern:hover  { border-color: var(--border-medium); }
+.input-modern:focus  { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+
+/* ======= SCROLLBARS ======= */
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.15); }
+* { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.08) transparent; }
+
+/* ======= UTILITY ======= */
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* Subtle frosted glass panel */
+.glass-panel {
+  background: rgba(255,255,255,0.025);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+/* Subtle text shimmer for loading states */
+@keyframes shimmer {
+  0%   { opacity: 0.4; }
+  50%  { opacity: 0.9; }
+  100% { opacity: 0.4; }
+}
+.shimmer { animation: shimmer 1.8s var(--ease) infinite; }
+
+/* Fade in */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.fade-in { animation: fadeIn var(--duration-md) var(--ease) forwards; }
+
+/* Score ring animation */
+@keyframes strokeDash {
+  from { stroke-dashoffset: 283; }
+}
+.score-ring { animation: strokeDash 1s var(--ease) forwards; }
