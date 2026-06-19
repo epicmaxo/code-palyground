@@ -1,84 +1,103 @@
 {
-  "title": "Ultimate Azure Deployment Guide for Junior Developers",
-  "description": "Step-by-step instructions to get the AI Coding Playground running perfectly on Azure. Follow this EXACTLY.",
+  "title": "The Ultimate Junior Dev Guide to Azure Deployment, Architecture, and APIs",
+  "description": "This is a painstakingly detailed, granular guide designed to leave absolutely zero ambiguity. It covers exactly what is happening at the cloud level, the server level, and the application layer.",
+  
+  "architecture_overview": {
+    "frontend": "Next.js 14 running on Port 3000. It serves the glassmorphic UI.",
+    "backend": "Node.js running on Port 4000. It handles File System operations and WebSockets.",
+    "code_execution": "When a user runs code, the backend dynamically spawns a temporary Docker container (like python:3.9-slim), volume mounts the user's specific workspace folder into the container, executes the code, captures the stdout/stderr, streams it back to the frontend via WebSockets, and then instantly destroys the container."
+  },
+
   "prerequisites": [
-    "A Microsoft Azure Account",
-    "Azure CLI installed on your computer (https://aka.ms/installazurecli)",
-    "An OpenAI API Key (starts with sk-...)",
-    "A Gemini API Key (starts with AIza...)"
+    "A Microsoft Azure Account with an active subscription.",
+    "Azure CLI (Command Line Interface) installed on your computer. Download from: https://aka.ms/installazurecli",
+    "An OpenAI API Key (Required for the AI Evaluation feature).",
+    "A Google Gemini API Key (Alternative for AI Evaluation)."
   ],
-  "steps": [
+
+  "deployment_steps_azure_cli": [
     {
       "step_number": 1,
-      "title": "Login to Azure",
-      "action": "Open PowerShell and type: 'az login'",
-      "details": "This will open your web browser. Sign in to your Azure account. Once signed in, you can close the browser.",
-      "expected_result": "You are authenticated with Azure via the command line."
+      "title": "Authenticate with Microsoft Azure",
+      "action": "az login",
+      "details": "Open your local terminal. Typing this command will pop open a web browser. Sign into your Azure account. Once authenticated, return to your terminal. You should see a JSON output showing your active subscriptions.",
+      "troubleshooting": "If it fails, ensure Azure CLI is added to your system PATH."
     },
     {
       "step_number": 2,
-      "title": "Insert Your API Keys",
-      "action": "Open 'docker-compose.yml' in the root of the project.",
-      "details": "Go to lines 43-44. Replace the placeholder text with your real OpenAI and Gemini keys.",
-      "expected_result": "Your API keys are baked into the deployment."
+      "title": "Create an Azure Resource Group",
+      "action": "az group create --name AICodingPlaygroundRG --location eastus",
+      "details": "Azure requires all cloud resources to be bundled inside a logical folder called a Resource Group. We are creating one named 'AICodingPlaygroundRG' in the 'eastus' data center.",
+      "troubleshooting": "If 'eastus' is full or blocked for your subscription, try 'westus2' or 'northeurope'."
     },
     {
       "step_number": 3,
-      "title": "Create an Azure Resource Group",
-      "action": "az group create --name AICodingPlaygroundRG --location eastus",
-      "details": "A Resource Group is a logical folder in Azure to hold your Virtual Machine.",
-      "expected_result": "A resource group named 'AICodingPlaygroundRG' is created in the eastus region."
+      "title": "Provision the Ubuntu Virtual Machine (CRITICAL)",
+      "action": "az vm create --resource-group AICodingPlaygroundRG --name PlaygroundVM --image Ubuntu2204 --admin-username azureuser --size Standard_B2s --generate-ssh-keys",
+      "details": "This provisions a physical slice of a server (IaaS) running Ubuntu 22.04 LTS. We MUST use a raw VM because managed PaaS services (Azure Container Apps, App Service) strictly block the Docker Daemon for security reasons. Our app requires Docker-in-Docker (Sibling Container) architecture to execute user code, which only a raw VM allows.",
+      "troubleshooting": "If 'Standard_B2s' size is not available, change it to 'Standard_D2s_v3'. When successful, save the 'publicIpAddress' printed in the output JSON!"
     },
     {
       "step_number": 4,
-      "title": "Create the Virtual Machine (CRITICAL STEP)",
-      "action": "az vm create --resource-group AICodingPlaygroundRG --name PlaygroundVM --image Ubuntu2204 --admin-username azureuser --size Standard_B2s --generate-ssh-keys",
-      "details": "We MUST use a Linux Virtual Machine (IaaS) because managed services block the Docker Daemon. This command spins up an Ubuntu 22.04 LTS server and generates SSH keys.",
-      "expected_result": "Azure provisions the VM and prints a JSON block containing your 'publicIpAddress'. Save this IP!"
+      "title": "Configure the Azure Network Security Group (Firewalls)",
+      "action": "az vm open-port --resource-group AICodingPlaygroundRG --name PlaygroundVM --port 80 --priority 1000\naz vm open-port --resource-group AICodingPlaygroundRG --name PlaygroundVM --port 4000 --priority 1010",
+      "details": "By default, Azure blocks all incoming traffic to protect your VM. These two commands poke holes in the Azure firewall explicitly for Port 80 (where Nginx will serve the frontend) and Port 4000 (where the Node.js API lives).",
+      "troubleshooting": "If the UI loads but you can't save files, Port 4000 is likely blocked."
     },
     {
       "step_number": 5,
-      "title": "Open the Firewalls (Ports 80 and 4000)",
-      "action": "az vm open-port --resource-group AICodingPlaygroundRG --name PlaygroundVM --port 80 --priority 1000\naz vm open-port --resource-group AICodingPlaygroundRG --name PlaygroundVM --port 4000 --priority 1010",
-      "details": "Azure blocks all web traffic by default. This explicitly opens Port 80 for the frontend UI and Port 4000 for the backend API.",
-      "expected_result": "The firewall allows traffic to reach your application."
-    },
+      "title": "Connect to Your New Server via SSH",
+      "action": "ssh azureuser@<YOUR_VM_PUBLIC_IP>",
+      "details": "Using the IP address from Step 3, securely connect to the server from your local terminal. Because we used '--generate-ssh-keys' earlier, your terminal already has the secure cryptographic key needed to log in.",
+      "troubleshooting": "If it says 'Permission denied', ensure your local ~/.ssh/id_rsa exists."
+    }
+  ],
+
+  "deployment_steps_server_setup": [
     {
       "step_number": 6,
-      "title": "SSH into the Virtual Machine",
-      "action": "ssh azureuser@<YOUR_PUBLIC_IP>",
-      "details": "Use the IP address you got in Step 4 to securely log into your new Azure server.",
-      "expected_result": "Your terminal is now connected to the Azure VM."
+      "title": "Update the Server OS",
+      "action": "sudo apt-get update -y && sudo apt-get upgrade -y",
+      "details": "Always update the fresh Ubuntu installation to grab the latest security patches.",
+      "troubleshooting": "This step can take 2-3 minutes. Do not interrupt it."
     },
     {
       "step_number": 7,
-      "title": "Install Docker on the Virtual Machine",
-      "action": "sudo apt-get update -y && sudo apt-get install -y docker.io docker-compose-v2 && sudo usermod -aG docker $USER && newgrp docker",
-      "details": "This installs the Docker engine and Docker Compose so we can run our containers. It also gives your user permission to run docker commands.",
-      "expected_result": "Docker is successfully installed and running on the Azure VM."
+      "title": "Install Docker Engine and Docker Compose",
+      "action": "sudo apt-get install -y docker.io docker-compose-v2",
+      "details": "Installs the core Docker engine required to run both our application stack and the ephemeral language execution containers.",
+      "troubleshooting": "If 'docker-compose-v2' is missing, install via the official Docker repository scripts."
     },
     {
       "step_number": 8,
-      "title": "Get the Code onto the Server",
-      "action": "git clone https://github.com/YOUR_USERNAME/YOUR_REPO.git ~/ai-coding-playground\ncd ~/ai-coding-playground",
-      "details": "This pulls your code from GitHub directly onto the Azure VM.",
-      "expected_result": "The project files are now physically on the Azure server."
+      "title": "Grant Docker Permissions to the User",
+      "action": "sudo usermod -aG docker $USER && newgrp docker",
+      "details": "By default, Docker requires 'sudo'. Our backend node application runs as a normal user. Adding 'azureuser' to the 'docker' group allows the backend to safely spawn containers without root access.",
+      "troubleshooting": "If docker commands still say 'Permission denied', log entirely out of the SSH session and log back in."
     },
     {
       "step_number": 9,
-      "title": "Start the Application",
-      "action": "export BACKEND_URL='http://<YOUR_PUBLIC_IP>:4000'\ndocker compose build\ndocker compose up -d",
-      "details": "This sets the environment variable so the frontend knows where the backend is, builds both Docker containers, and starts them in the background.",
-      "expected_result": "Both the Next.js frontend and Node.js backend are running simultaneously."
+      "title": "Download the Codebase",
+      "action": "git clone https://github.com/YOUR_USERNAME/YOUR_REPO_NAME.git ~/ai-coding-playground\ncd ~/ai-coding-playground",
+      "details": "Pulls your exact codebase from GitHub directly onto the Azure Server's hard drive.",
+      "troubleshooting": "If the repo is private, you will need to generate a GitHub Personal Access Token and use it as your password."
+    },
+    {
+      "step_number": 10,
+      "title": "Configure Application Environment Variables",
+      "action": "nano docker-compose.yml",
+      "details": "In the text editor, scroll to lines 43-44. Delete the placeholder text and paste your real 'sk-...' OpenAI key. Also, run 'export BACKEND_URL=http://<YOUR_VM_PUBLIC_IP>:4000' in the terminal so Next.js knows where the API lives.",
+      "troubleshooting": "Use Ctrl+O to save, and Ctrl+X to exit the nano editor."
+    },
+    {
+      "step_number": 11,
+      "title": "Build and Run the Application Stack",
+      "action": "docker compose build && docker compose up -d",
+      "details": "This reads the docker-compose.yml. It builds the Next.js frontend (compiling React into optimized HTML/JS), builds the Node backend, and starts both side-by-side in the background ('-d' means detached mode).",
+      "troubleshooting": "Run 'docker compose logs -f' to see real-time output if something fails."
     }
   ],
-  "environment_variables_used_on_vm": {
-    "GEMINI_API_KEY": "Used by the backend to talk to Google Gemini.",
-    "OPENAI_API_KEY": "Used by the backend to talk to OpenAI.",
-    "BACKEND_URL": "Tells the frontend how to reach the API (e.g., http://YOUR_VM_IP:4000).",
-    "HOST_WORKSPACES_DIR": "Tells the Docker containers exactly where user code files are stored on the VM's hard drive (/home/azureuser/app/backend/workspaces).",
-    "EXEC_TIMEOUT_MS": "Limits how long a user's code can run before being killed (set to 300000 = 5 minutes)."
-  },
+
   "database_and_storage_strategy": {
     "is_postgres_used": false,
     "how_data_is_stored": "This application DOES NOT use PostgreSQL, MySQL, or MongoDB. It is intentionally designed to be 100% File-System driven.",
@@ -86,15 +105,17 @@
     "why_no_database": "Because users are executing raw code (Python, JS, C++), the Docker containers need literal files to execute. Bypassing a database and writing directly to the host VM's volume mount is significantly faster and removes the need for complex database migrations or DB connection strings.",
     "data_persistence_in_azure": "The Azure deployment script uses a Docker Volume mapping (see docker-compose.yml line 56). This ensures that even if the backend container crashes or restarts, user code files remain safely persisted on the actual Azure VM's hard drive at '/home/azureuser/app/backend/workspaces'."
   },
-  "multi_user_architecture": {
-    "how_it_works": "The application supports hundreds of students simultaneously by creating isolated workspaces on the hard drive.",
-    "how_to_use_it": "Simply append '?workspaceId=STUDENT_ID_HERE' to your Playground URL (e.g., http://YOUR_AZURE_IP:3000/?workspaceId=student_123).",
-    "what_happens_under_the_hood": "When a student hits that URL, the backend automatically provisions a secure, isolated folder (/backend/workspaces/student_123) for them. Their code executions and files will never interfere with another student's files."
+
+  "multi_user_architecture_how_it_works": {
+    "core_concept": "The application supports hundreds of students simultaneously by creating isolated workspaces directly on the host hard drive.",
+    "how_to_trigger": "If another app wants to send a user to the playground, simply append '?workspaceId=STUDENT_ID_HERE' to the URL. Example: 'http://YOUR_AZURE_IP:3000/?workspaceId=student_9999'.",
+    "backend_handling": "1. The frontend reads 'student_9999' from the URL.\n2. It sends a POST request to '/api/workspaces'.\n3. The backend checks if '/backend/workspaces/student_9999' exists.\n4. If not, it creates the folder and populates it with 'hello.py' starter files.\n5. When 'student_9999' runs code, Docker exclusively mounts THAT specific folder, guaranteeing 100% isolation from other students."
   },
-  "headless_api_execution": {
+
+  "headless_api_execution_for_testing": {
     "endpoint": "POST /api/execute",
-    "description": "If you want to run code completely headlessly (without the UI, useful for automated testing or integrations), you can send a POST request to port 4000.",
+    "description": "If you want to run code completely headlessly (without using the UI, which is useful for automated testing, CI/CD, or integrations from other apps), you can hit this endpoint.",
     "example_curl": "curl -X POST http://YOUR_AZURE_IP:4000/api/execute -H 'Content-Type: application/json' -d '{\"language\": \"python\", \"code\": \"print(123)\"}'",
-    "response": "Returns a JSON object containing the stdout and stderr from the Docker container execution."
+    "how_it_works": "It bypasses the File System UI completely. It spins up a temporary workspace, writes the code block to a temp file, spawns the Python/JS Docker container, waits for the output, and returns a JSON payload containing the STDOUT and STDERR."
   }
 }
