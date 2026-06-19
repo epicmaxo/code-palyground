@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { 
-  Folder, FileCode, ChevronRight, Plus, Trash2, Edit2, 
-  File as FileIcon, FileJson, FileText, Terminal, Code2, 
-  Paintbrush, Globe, Braces, Coffee, FileArchive 
+import {
+  ChevronRight, Trash2, Edit2,
+  File as FileIcon, Terminal, Braces,
+  FolderOpen, Folder, Code2
 } from 'lucide-react';
 
 export type FileNode = {
@@ -27,61 +27,124 @@ export interface FileExplorerProps {
   onMove: (sourcePath: string, destPath: string) => void;
 }
 
-// Comprehensive VS Code-style Icon Engine
+/* ══════════════════════════════════════════════════════
+   ICON SYSTEM — Muted devicon-inspired, tightly sized
+   Each icon: 15×15, consistent visual weight
+   ══════════════════════════════════════════════════════ */
+
+const ICON_SIZE = 17;
+
+const FolderSvg = ({ isOpen }: { isOpen: boolean }) => (
+  isOpen
+    ? <FolderOpen size={ICON_SIZE} strokeWidth={1.5} className="shrink-0 text-[#8b949e]" />
+    : <Folder size={ICON_SIZE} strokeWidth={1.5} className="shrink-0 text-[#6e7681]" />
+);
+
+const ReactSvg = () => (
+  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 100 100" fill="none" className="shrink-0">
+    <ellipse cx="50" cy="50" rx="14" ry="38" transform="rotate(30 50 50)" stroke="#5ccfe6" strokeWidth="4.5" strokeOpacity="0.6" />
+    <ellipse cx="50" cy="50" rx="14" ry="38" transform="rotate(90 50 50)" stroke="#5ccfe6" strokeWidth="4.5" strokeOpacity="0.6" />
+    <ellipse cx="50" cy="50" rx="14" ry="38" transform="rotate(150 50 50)" stroke="#5ccfe6" strokeWidth="4.5" strokeOpacity="0.6" />
+    <circle cx="50" cy="50" r="5.5" fill="#5ccfe6" fillOpacity="0.7" />
+  </svg>
+);
+
+const TsSvg = () => (
+  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" className="shrink-0">
+    <rect x="1.5" y="1.5" width="21" height="21" rx="3" fill="#3178c6" fillOpacity="0.5" />
+    <text x="12" y="16.5" textAnchor="middle" fill="white" fillOpacity="0.85" fontSize="10" fontWeight="800" fontFamily="Inter,system-ui,sans-serif">TS</text>
+  </svg>
+);
+
+const JsSvg = () => (
+  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" className="shrink-0">
+    <rect x="1.5" y="1.5" width="21" height="21" rx="3" fill="#f0db4f" fillOpacity="0.35" />
+    <text x="12" y="16.5" textAnchor="middle" fill="white" fillOpacity="0.8" fontSize="10" fontWeight="800" fontFamily="Inter,system-ui,sans-serif">JS</text>
+  </svg>
+);
+
+const PySvg = () => (
+  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" className="shrink-0">
+    <rect x="1.5" y="1.5" width="21" height="21" rx="3" fill="#3572A5" fillOpacity="0.45" />
+    <text x="12" y="16.5" textAnchor="middle" fill="white" fillOpacity="0.85" fontSize="9" fontWeight="800" fontFamily="Inter,system-ui,sans-serif">PY</text>
+  </svg>
+);
+
+const HtmlSvg = () => (
+  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" className="shrink-0">
+    <rect x="1.5" y="1.5" width="21" height="21" rx="3" fill="#e44d26" fillOpacity="0.35" />
+    <text x="12" y="16" textAnchor="middle" fill="white" fillOpacity="0.8" fontSize="8" fontWeight="800" fontFamily="Inter,system-ui,sans-serif">{"<>"}</text>
+  </svg>
+);
+
+const CssSvg = () => (
+  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" className="shrink-0">
+    <rect x="1.5" y="1.5" width="21" height="21" rx="3" fill="#264de4" fillOpacity="0.35" />
+    <text x="12" y="16" textAnchor="middle" fill="white" fillOpacity="0.8" fontSize="8" fontWeight="700" fontFamily="Inter,system-ui,sans-serif">{"#"}</text>
+  </svg>
+);
+
+const MdSvg = () => (
+  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" fill="none" className="shrink-0">
+    <rect x="2" y="3" width="20" height="18" rx="2.5" stroke="#8b949e" strokeWidth="1" strokeOpacity="0.5" fill="white" fillOpacity="0.03" />
+    <path d="M6 15V9l3 4 3-4v6M16 12h2m-1-1v4" stroke="#8b949e" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" strokeOpacity="0.6" />
+  </svg>
+);
+
+const JsonSvg = () => (
+  <Braces size={ICON_SIZE} strokeWidth={1.4} className="text-[#6e7681] shrink-0" />
+);
+
+const ShellSvg = () => (
+  <Terminal size={ICON_SIZE} strokeWidth={1.4} className="text-[#6e7681] shrink-0" />
+);
+
+const GenericFileSvg = () => (
+  <FileIcon size={ICON_SIZE} strokeWidth={1.4} className="text-[#484f58] shrink-0" />
+);
+
 export const getFileIcon = (filename: string) => {
   const ext = filename.split('.').pop()?.toLowerCase();
-  
-  switch (ext) {
-    case 'js': case 'cjs': case 'mjs':
-      return <div className="w-4 h-4 bg-[#f7df1e] rounded flex items-center justify-center text-black font-bold text-[8px] shadow-sm">JS</div>;
-    case 'jsx': case 'tsx': case 'react':
-      return <div className="w-4 h-4 bg-[#61dafb] rounded flex items-center justify-center text-black font-bold text-[8px] shadow-sm">Re</div>;
-    case 'ts':
-      return <div className="w-4 h-4 bg-[#3178c6] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">TS</div>;
-    case 'py': case 'pyw': case 'pyc':
-      return <div className="w-4 h-4 bg-[#3776ab] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">PY</div>;
-    case 'html': case 'htm':
-      return <div className="w-4 h-4 bg-[#e34f26] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">{'</>'}</div>;
-    case 'css': case 'scss': case 'sass': case 'less':
-      return <div className="w-4 h-4 bg-[#1572b6] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">#</div>;
-    case 'xml':
-      return <div className="w-4 h-4 bg-[#ff6600] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">XML</div>;
-    case 'json':
-      return <Braces size={14} className="text-[#cbcb41] min-w-[14px]" />;
-    case 'md': case 'markdown':
-      return <FileText size={14} className="text-[#083fa1] min-w-[14px]" />;
-    case 'svg':
-      return <div className="w-4 h-4 bg-[#ffb13b] rounded flex items-center justify-center text-black font-bold text-[8px] shadow-sm">SVG</div>;
-    case 'cpp': case 'cc': case 'cxx':
-      return <div className="w-4 h-4 bg-[#00599c] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">C++</div>;
-    case 'c':
-      return <div className="w-4 h-4 bg-[#a8b9cc] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">C</div>;
-    case 'java':
-      return <div className="w-4 h-4 bg-[#b07219] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">J</div>;
-    case 'go':
-      return <div className="w-4 h-4 bg-[#00add8] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">GO</div>;
-    case 'rs':
-      return <div className="w-4 h-4 bg-[#dea584] rounded flex items-center justify-center text-black font-bold text-[8px] shadow-sm">RS</div>;
-    case 'php':
-      return <div className="w-4 h-4 bg-[#4f5d95] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">PHP</div>;
-    case 'rb':
-      return <div className="w-4 h-4 bg-[#701516] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">RB</div>;
-    case 'sh': case 'bash': case 'zsh':
-      return <Terminal size={14} className="text-[#4ebd5c] min-w-[14px]" />;
-    case 'yml': case 'yaml':
-      return <div className="w-4 h-4 bg-[#cb171e] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">YML</div>;
-    case 'sql':
-      return <div className="w-4 h-4 bg-[#e38c00] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">SQL</div>;
-    case 'env':
-      return <div className="w-4 h-4 bg-[#2c3e50] rounded flex items-center justify-center text-[#f1c40f] font-bold text-[8px] shadow-sm">.E</div>;
-    case 'gitignore':
-      return <div className="w-4 h-4 bg-[#f14e32] rounded flex items-center justify-center text-white font-bold text-[8px] shadow-sm">git</div>;
-    default:
-      return <FileIcon size={14} className="text-white/60 min-w-[14px]" />;
-  }
+
+  if (ext === 'tsx' || ext === 'jsx') return <ReactSvg />;
+  if (ext === 'ts') return <TsSvg />;
+  if (ext === 'js' || ext === 'cjs' || ext === 'mjs') return <JsSvg />;
+  if (ext === 'py' || ext === 'pyw') return <PySvg />;
+  if (ext === 'html' || ext === 'htm') return <HtmlSvg />;
+  if (ext === 'css' || ext === 'scss' || ext === 'sass' || ext === 'less') return <CssSvg />;
+  if (ext === 'md' || ext === 'markdown') return <MdSvg />;
+  if (ext === 'json') return <JsonSvg />;
+  if (ext === 'sh' || ext === 'bash' || ext === 'zsh') return <ShellSvg />;
+  return <GenericFileSvg />;
 };
 
-const CreateInput = ({ level, type, onSubmit, onCancel }: { level: number, type: 'file' | 'folder', onSubmit: (val: string) => void, onCancel: () => void }) => {
+/* ══════════════════════════════════════════════════════
+   INDENT GUIDES — VS Code-style vertical nesting lines
+   ══════════════════════════════════════════════════════ */
+const IndentGuides = ({ level }: { level: number }) => {
+  if (level === 0) return null;
+  return (
+    <div className="absolute top-0 bottom-0 left-0 pointer-events-none" aria-hidden>
+      {Array.from({ length: level }).map((_, i) => (
+        <div
+          key={i}
+          className="absolute top-0 bottom-0 w-px bg-white/[0.06]"
+          style={{ left: `${i * 18 + 18}px` }}
+        />
+      ))}
+    </div>
+  );
+};
+
+/* ══════════════════════════════════════════════════════
+   CREATE INPUT — inline new file / folder
+   ══════════════════════════════════════════════════════ */
+const CreateInput = ({
+  level, type, onSubmit, onCancel
+}: {
+  level: number; type: 'file' | 'folder';
+  onSubmit: (val: string) => void; onCancel: () => void;
+}) => {
   const [val, setVal] = useState('');
   const submitted = React.useRef(false);
 
@@ -93,22 +156,25 @@ const CreateInput = ({ level, type, onSubmit, onCancel }: { level: number, type:
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      handleSubmit();
-    } else if (e.key === 'Escape') {
-      submitted.current = true;
-      onCancel();
-    }
+    if (e.key === 'Enter') handleSubmit();
+    else if (e.key === 'Escape') { submitted.current = true; onCancel(); }
   };
 
   return (
-    <div className="flex items-center gap-2 py-2 bg-[#111] border-l border-white/[0.08]" style={{ paddingLeft: `${level * 12 + 22}px`, paddingRight: '12px' }}>
-      {type === 'folder' ? <Folder size={14} className="text-white/40 min-w-[14px]" /> : <FileIcon size={14} className="text-white/40 min-w-[14px]" />}
-      <input 
+    <div
+      className="relative flex items-center gap-2.5 h-[34px] mx-1"
+      style={{ paddingLeft: `${level * 18 + 22}px`, paddingRight: '12px' }}
+    >
+      <IndentGuides level={level} />
+      {type === 'folder' ? <FolderSvg isOpen={false} /> : <GenericFileSvg />}
+      <input
         autoFocus
-        className="input-modern flex-1 min-w-0 text-xs py-1 px-2"
+        className="bg-white/[0.04] border border-white/10 focus:border-[#5865f2]/50
+                   rounded px-2 outline-none text-sm text-white/90
+                   placeholder-white/20 flex-1 min-w-0 h-6
+                   font-[Inter,system-ui,sans-serif] transition-colors"
         value={val}
-        placeholder={`New ${type} name...`}
+        placeholder={`New ${type}…`}
         onChange={(e) => setVal(e.target.value)}
         onBlur={handleSubmit}
         onKeyDown={handleKeyDown}
@@ -117,7 +183,14 @@ const CreateInput = ({ level, type, onSubmit, onCancel }: { level: number, type:
   );
 };
 
-const TreeNode = ({ node, level, props }: { node: FileNode; level: number; props: FileExplorerProps }) => {
+/* ══════════════════════════════════════════════════════
+   TREE NODE — Recursive, pill-style rows with guides
+   ══════════════════════════════════════════════════════ */
+const TreeNode = ({
+  node, level, props
+}: {
+  node: FileNode; level: number; props: FileExplorerProps;
+}) => {
   const [isOpen, setIsOpen] = useState(true);
   const [isHovered, setIsHovered] = useState(false);
   const [isRenaming, setIsRenaming] = useState(false);
@@ -125,7 +198,7 @@ const TreeNode = ({ node, level, props }: { node: FileNode; level: number; props
   const [isDragOver, setIsDragOver] = useState(false);
 
   const isActive = props.activePath === node.path;
-  const isSelectedContext = props.selectedPath === node.path || props.selectedPath.startsWith(node.path + '/');
+  const isSelectedCtx = props.selectedPath === node.path;
   const isFolder = node.type === 'folder';
 
   React.useEffect(() => {
@@ -155,11 +228,8 @@ const TreeNode = ({ node, level, props }: { node: FileNode; level: number; props
   const handleNodeClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     props.setSelectedPath(node.path);
-    if (isFolder) {
-      setIsOpen(!isOpen);
-    } else {
-      props.onSelect(node.path);
-    }
+    if (isFolder) setIsOpen(!isOpen);
+    else props.onSelect(node.path);
   };
 
   const handleDragStart = (e: React.DragEvent) => {
@@ -167,62 +237,81 @@ const TreeNode = ({ node, level, props }: { node: FileNode; level: number; props
     e.dataTransfer.setData('text/plain', node.path);
     e.dataTransfer.effectAllowed = 'move';
   };
-
   const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (isFolder) {
-      setIsDragOver(true);
-      e.dataTransfer.dropEffect = 'move';
-    }
+    e.preventDefault(); e.stopPropagation();
+    if (isFolder) { setIsDragOver(true); e.dataTransfer.dropEffect = 'move'; }
   };
-
   const handleDragLeave = (e: React.DragEvent) => {
-    e.stopPropagation();
-    setIsDragOver(false);
+    e.stopPropagation(); setIsDragOver(false);
   };
-
   const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragOver(false);
+    e.preventDefault(); e.stopPropagation(); setIsDragOver(false);
     if (!isFolder) return;
-    
-    const sourcePath = e.dataTransfer.getData('text/plain');
-    if (sourcePath && sourcePath !== node.path) {
-      props.onMove(sourcePath, node.path);
-    }
+    const src = e.dataTransfer.getData('text/plain');
+    if (src && src !== node.path) props.onMove(src, node.path);
   };
 
   return (
     <div>
-      <div 
+      {/* ── ROW ── */}
+      <div
         draggable={!isRenaming}
         onDragStart={handleDragStart}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`flex items-center justify-between group cursor-pointer text-sm transition-colors duration-100 
-          ${isActive ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}
-          ${isDragOver ? 'bg-[var(--accent-dim)] ring-1 ring-[var(--accent)]' : isActive ? 'bg-[var(--bg-selected)]' : 'hover:bg-[var(--bg-overlay)]'}
+        className={`
+          relative flex items-center justify-between group
+          h-[34px] cursor-pointer select-none
+          rounded-md mx-1 mb-[1px]
+          transition-all duration-75 ease-out
+          ${isActive
+            ? 'bg-white/[0.08] text-[#e6edf3]'
+            : isDragOver
+              ? 'bg-[#5865f2]/[0.08] ring-1 ring-[#5865f2]/30 text-[#e6edf3]'
+              : isSelectedCtx && !isActive
+                ? 'bg-white/[0.04] text-[#8b949e]'
+                : 'text-[#8b949e]'
+          }
+          ${!isActive && !isDragOver ? 'hover:bg-white/[0.05] hover:text-[#c9d1d9]' : ''}
         `}
-        style={{ paddingTop: 3, paddingBottom: 3, paddingLeft: `${level * 12 + 8}px`, paddingRight: 8 }}
+        style={{ paddingLeft: `${level * 18 + 10}px`, paddingRight: '8px' }}
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
         onClick={handleNodeClick}
       >
+        {/* Indent guide lines */}
+        <IndentGuides level={level} />
+
+        {/* Active accent */}
+        {isActive && (
+          <span className="absolute left-0 top-[7px] bottom-[7px] w-[2px] rounded-full bg-[#5865f2]" />
+        )}
+
+        {/* Left: chevron + icon + label */}
         <div className="flex items-center gap-2 min-w-0 overflow-hidden flex-1">
+          {/* Chevron */}
           {isFolder ? (
-            <ChevronRight size={14} className={`min-w-[14px] transition-transform duration-200 ${isOpen ? 'rotate-90' : ''}`} />
+            <ChevronRight
+              size={13}
+              strokeWidth={2}
+              className={`shrink-0 transition-transform duration-150 ease-out
+                ${isOpen ? 'rotate-90 text-[#8b949e]' : 'text-[#484f58]'}`}
+            />
           ) : (
-            <span className="min-w-[14px] inline-block"></span>
+            <span className="w-3 shrink-0" />
           )}
-          {isFolder ? <Folder size={14} className={`min-w-[14px] ${isOpen ? 'text-white/80' : 'text-white/60'}`} /> : getFileIcon(node.name)}
-          
+
+          {/* Icon */}
+          {isFolder ? <FolderSvg isOpen={isOpen} /> : getFileIcon(node.name)}
+
+          {/* Name */}
           {isRenaming ? (
-            <input 
+            <input
               autoFocus
-              className="input-modern flex-1 min-w-0 text-xs py-0.5 px-1.5"
+              className="bg-white/[0.04] border border-white/15 focus:border-[#5865f2]/50
+                         rounded px-2 outline-none text-sm text-white/90 flex-1
+                         min-w-0 h-6 font-[Inter,system-ui,sans-serif] transition-colors"
               value={renameValue}
               onChange={(e) => setRenameValue(e.target.value)}
               onBlur={handleRenameSubmit}
@@ -230,43 +319,66 @@ const TreeNode = ({ node, level, props }: { node: FileNode; level: number; props
               onClick={(e) => e.stopPropagation()}
             />
           ) : (
-            <span className="truncate tracking-wide">{node.name}</span>
+            <span className={`truncate text-sm leading-none
+              ${isActive ? 'font-medium' : 'font-normal'}
+            `}>
+              {node.name}
+            </span>
           )}
         </div>
 
-        {/* Hover Actions */}
+        {/* Right: hover actions */}
         {!isRenaming && (
-          <div className="flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity duration-150" onClick={e => e.stopPropagation()}>
-            <button title="Rename" className="btn-ghost p-1 hover:text-white" onClick={() => setIsRenaming(true)}>
-              <Edit2 size={14} />
+          <div
+            className="flex items-center gap-px opacity-0 group-hover:opacity-100
+                       transition-opacity duration-75"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              title="Rename"
+              className="w-6 h-6 flex items-center justify-center rounded-[4px]
+                         text-[#484f58] hover:text-[#c9d1d9] hover:bg-white/[0.08] transition-colors"
+              onClick={() => setIsRenaming(true)}
+            >
+              <Edit2 size={12} strokeWidth={1.5} />
             </button>
-            <button title="Delete" className="btn-ghost p-1 hover:text-white" onClick={() => {
-              if (confirm(`Are you sure you want to delete ${node.name}?`)) props.onDelete(node.path);
-            }}>
-              <Trash2 size={14} />
+            <button
+              title="Delete"
+              className="w-6 h-6 flex items-center justify-center rounded-[4px]
+                         text-[#484f58] hover:text-[#f85149] hover:bg-[#f85149]/10 transition-colors"
+              onClick={() => {
+                if (confirm(`Delete "${node.name}"?`)) props.onDelete(node.path);
+              }}
+            >
+              <Trash2 size={12} strokeWidth={1.5} />
             </button>
           </div>
         )}
       </div>
-      
-      {/* Target for CreateInput if this exact node (FILE) is targeted */}
+
+      {/* Sibling create input */}
       {props.creatingNode?.path === node.path && !isFolder && (
-        <CreateInput 
-          level={level} 
-          type={props.creatingNode.type} 
-          onSubmit={handleCreateChild} 
-          onCancel={() => props.setCreatingNode(null)} 
+        <CreateInput
+          level={level}
+          type={props.creatingNode.type}
+          onSubmit={handleCreateChild}
+          onCancel={() => props.setCreatingNode(null)}
         />
       )}
-      
+
+      {/* ── CHILDREN ── */}
       {isFolder && isOpen && (
-        <div className="overflow-hidden">
+        <div>
           {props.creatingNode?.path === node.path && (
-            <CreateInput level={level + 1} type={props.creatingNode.type} onSubmit={handleCreateChild} onCancel={() => props.setCreatingNode(null)} />
+            <CreateInput
+              level={level + 1}
+              type={props.creatingNode.type}
+              onSubmit={handleCreateChild}
+              onCancel={() => props.setCreatingNode(null)}
+            />
           )}
-          
           {node.children?.map((child, i) => (
-            <TreeNode key={i} node={child} level={level + 1} props={props} />
+            <TreeNode key={child.path || i} node={child} level={level + 1} props={props} />
           ))}
         </div>
       )}
@@ -274,6 +386,9 @@ const TreeNode = ({ node, level, props }: { node: FileNode; level: number; props
   );
 };
 
+/* ══════════════════════════════════════════════════════
+   FILE EXPLORER — Root container
+   ══════════════════════════════════════════════════════ */
 export default function FileExplorer(props: FileExplorerProps) {
   const handleCreateRoot = (val: string) => {
     if (props.creatingNode?.type === 'file') props.onCreateFile('', val);
@@ -282,39 +397,49 @@ export default function FileExplorer(props: FileExplorerProps) {
   };
 
   const handleRootDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
+    e.preventDefault(); e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
   };
 
   const handleRootDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const sourcePath = e.dataTransfer.getData('text/plain');
-    if (sourcePath) {
-      props.onMove(sourcePath, '');
-    }
+    e.preventDefault(); e.stopPropagation();
+    const src = e.dataTransfer.getData('text/plain');
+    if (src) props.onMove(src, '');
   };
 
   return (
-    <div 
-      className="flex flex-col h-full overflow-hidden select-none"
+    <div
+      className="flex flex-col h-full overflow-hidden select-none
+                 font-[Inter,system-ui,sans-serif]"
       onDragOver={handleRootDragOver}
       onDrop={handleRootDrop}
-      onClick={() => props.setSelectedPath('')} // Clicking empty space deselects
+      onClick={() => props.setSelectedPath('')}
     >
-      <div className="flex-1 overflow-y-auto pb-4">
+      <div className="flex-1 overflow-y-auto py-1">
+        {/* Root create input */}
         {props.creatingNode?.path === '' && (
-          <CreateInput level={0} type={props.creatingNode.type} onSubmit={handleCreateRoot} onCancel={() => props.setCreatingNode(null)} />
+          <CreateInput
+            level={0}
+            type={props.creatingNode.type}
+            onSubmit={handleCreateRoot}
+            onCancel={() => props.setCreatingNode(null)}
+          />
         )}
-        
+
         {props.tree.length === 0 && !props.creatingNode ? (
-          <div className="flex flex-col items-center justify-center px-6 py-12 text-center opacity-50">
-            <p className="text-xs">Drag and drop files here to start.</p>
+          <div className="flex flex-col items-center justify-center px-6 py-20 text-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-white/[0.04] border border-white/[0.06]
+                            flex items-center justify-center">
+              <Code2 size={18} strokeWidth={1.2} className="text-[#484f58]" />
+            </div>
+            <div>
+              <p className="text-[13px] text-[#484f58] font-medium">No files yet</p>
+              <p className="text-[11px] text-[#30363d] mt-1">Create a file to get started</p>
+            </div>
           </div>
         ) : (
           props.tree.map((node, i) => (
-            <TreeNode key={i} node={node} level={0} props={props} />
+            <TreeNode key={node.path || i} node={node} level={0} props={props} />
           ))
         )}
       </div>

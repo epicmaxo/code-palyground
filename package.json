@@ -1,0 +1,12 @@
+{
+  "name": "ai-coding-playground",
+  "version": "1.0.0",
+  "description": "AI Code Playground — root scripts",
+  "scripts": {
+    "start":        "node backend/index.js",
+    "demo":         "node demo-scripts/demo-api.js",
+    "demo:chat":    "node demo-scripts/demo-chat.js",
+    "demo:submit":  "node demo-scripts/demo-submit.js",
+    "demo:all":     "node demo-scripts/demo-api.js && node demo-scripts/demo-chat.js && node demo-scripts/demo-submit.js"
+  }
+}

@@ -1,148 +1,125 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import dynamic from 'next/dynamic';
-import {
-  Play, X, Search, Terminal, ListChecks, Code2,
-  FilePlus, FolderPlus, ChevronDown, Bot, Sparkles,
-  Files, Menu, SquareTerminal, CheckCircle2, XCircle, ArrowLeft
-} from 'lucide-react';
+import { Play, Square, Bot, Sparkles, ChevronDown, Menu, X, Search, Terminal, ListChecks, Code2, FilePlus, FolderPlus, MoreHorizontal, Loader2 } from 'lucide-react';
 import FileExplorer, { FileNode, getFileIcon } from '@/components/FileExplorer';
+import { API_BASE, WS_BASE } from '@/lib/config';
 
-const CodeEditor = dynamic(() => import('@/components/CodeEditor'), {
-  ssr: false,
-  loading: () => (
-    <div className="w-full h-full flex items-center justify-center">
-      <div className="text-xs shimmer" style={{ color: 'var(--text-muted)' }}>Loading editor…</div>
-    </div>
-  )
-});
+const CodeEditor = dynamic(() => import('@/components/CodeEditor'), { ssr: false, loading: () => <div className="flex-1 flex items-center justify-center text-white/20 text-xs">Loading Editor...</div> });
+const TerminalWindow = dynamic(() => import('@/components/TerminalWindow'), { ssr: false, loading: () => <div className="flex-1 flex items-center justify-center text-white/20 text-xs">Loading Terminal...</div> });
 
-const TerminalWindow = dynamic(() => import('@/components/TerminalWindow'), {
-  ssr: false,
-  loading: () => (
-    <div className="w-full h-full flex items-center justify-center">
-      <div className="text-xs shimmer" style={{ color: 'var(--text-muted)' }}>Loading terminal…</div>
-    </div>
-  )
-});
-
-/* ─── tiny helpers ─────────────────────────────────────────── */
-type SidebarTab = 'explorer' | 'search' | 'submissions';
-
-function ActivityIcon({
-  icon: Icon, label, active, onClick,
-}: { icon: React.ElementType; label: string; active: boolean; onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      title={label}
-      style={{
-        position: 'relative',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: 40,
-        height: 40,
-        borderRadius: 8,
-        border: 'none',
-        background: active ? 'var(--bg-selected)' : 'transparent',
-        color: active ? 'var(--text-primary)' : 'var(--text-muted)',
-        cursor: 'pointer',
-        transition: 'all 150ms cubic-bezier(0.4,0,0.2,1)',
-      }}
-      onMouseEnter={e => { if (!active) (e.currentTarget as HTMLElement).style.background = 'var(--bg-overlay)'; (e.currentTarget as HTMLElement).style.color = 'var(--text-primary)'; }}
-      onMouseLeave={e => { if (!active) (e.currentTarget as HTMLElement).style.background = 'transparent'; (e.currentTarget as HTMLElement).style.color = active ? 'var(--text-primary)' : 'var(--text-muted)'; }}
-    >
-      {active && (
-        <span style={{
-          position: 'absolute', left: 0, top: '50%', transform: 'translateY(-50%)',
-          width: 2, height: 16, background: 'var(--accent)', borderRadius: '0 2px 2px 0'
-        }} />
-      )}
-      <Icon size={18} strokeWidth={1.75} />
-    </button>
-  );
-}
-
-/* ─── main component ───────────────────────────────────────── */
 export default function Home() {
-  const FIXED_WS = 'codeplaygroundv1';
-
-  const [workspaceId, setWorkspaceId]           = useState<string | null>(null);
-  const [socketUrl, setSocketUrl]               = useState<string | undefined>(undefined);
-  const [isSubmitting, setIsSubmitting]         = useState(false);
-  const [showGrading, setShowGrading]           = useState(false);
-  const [gradingData, setGradingData]           = useState<any>(null);
+  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const [socketUrl, setSocketUrl]     = useState<string | undefined>(undefined);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRunning, setIsRunning]       = useState(false);
+  const [showGradingPage, setShowGradingPage] = useState(false);
+  const [gradingData, setGradingData]   = useState<{ score: number; summary: string; failedAreas: string[]; improvementAreas: string[] } | null>(null);
   const [submissionsHistory, setSubmissionsHistory] = useState<any[]>([]);
-  const [isTerminalOpen, setIsTerminalOpen]     = useState(false);
-  const [isMobileOpen, setIsMobileOpen]         = useState(false);
-  const [isExplorerOpen, setIsExplorerOpen]     = useState(true);
-  const [sidebarTab, setSidebarTab]             = useState<SidebarTab>('explorer');
-  const [searchQuery, setSearchQuery]           = useState('');
-  const [searchResults, setSearchResults]       = useState<any[]>([]);
-  const [tree, setTree]                         = useState<FileNode[]>([]);
-  const [activePath, setActivePath]             = useState('');
-  const [openFiles, setOpenFiles]               = useState<string[]>([]);
-  const [fileContents, setFileContents]         = useState<Record<string, string>>({});
-  const [selectedPath, setSelectedPath]         = useState('');
-  const [creatingNode, setCreatingNode]         = useState<{ path: string; type: 'file' | 'folder' } | null>(null);
+  const [isTerminalOpen, setIsTerminalOpen]   = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isExplorerOpen, setIsExplorerOpen]   = useState(true);
+  const [activeSidebarTab, setActiveSidebarTab] = useState<'explorer' | 'search' | 'submissions'>('explorer');
+  const [searchQuery, setSearchQuery]   = useState('');
+  const [searchResults, setSearchResults] = useState<{ filepath: string; matches: { line: string; i: number }[] }[]>([]);
+  const [tree, setTree]         = useState<FileNode[]>([]);
+  const [activePath, setActivePath]     = useState<string>('');
+  const [openFiles, setOpenFiles]       = useState<string[]>([]);
+  const [fileContents, setFileContents] = useState<Record<string, string>>({});
+  const [selectedPath, setSelectedPath] = useState<string>('');
+  const [creatingNode, setCreatingNode] = useState<{ path: string; type: 'file' | 'folder' } | null>(null);
 
-  /* search */
+  // Terminal resize state
+  const [terminalHeight, setTerminalHeight] = useState(280);
+  const isDraggingRef = useRef(false);
+  const dragStartYRef = useRef(0);
+  const dragStartHRef = useRef(0);
+
+  const startTerminalDrag = useCallback((e: React.MouseEvent) => {
+    isDraggingRef.current  = true;
+    dragStartYRef.current  = e.clientY;
+    dragStartHRef.current  = terminalHeight;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'row-resize';
+    const onMove = (ev: MouseEvent) => {
+      if (!isDraggingRef.current) return;
+      const delta = dragStartYRef.current - ev.clientY;
+      setTerminalHeight(Math.max(120, Math.min(window.innerHeight * 0.8, dragStartHRef.current + delta)));
+    };
+    const onUp = () => {
+      isDraggingRef.current = false;
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }, [terminalHeight]);
+
+  /* ── search ── */
   useEffect(() => {
-    if (searchQuery.length <= 1 || !workspaceId) { setSearchResults([]); return; }
-    const t = setTimeout(async () => {
-      try {
-        const res = await fetch(`http://127.0.0.1:4000/api/workspaces/${workspaceId}/search?q=${encodeURIComponent(searchQuery)}`);
-        setSearchResults(Array.isArray(await res.json()) ? await res.json() : []);
-      } catch {}
-    }, 300);
-    return () => clearTimeout(t);
+    if (searchQuery.length > 1 && workspaceId) {
+      const t = setTimeout(async () => {
+        try {
+          const res = await fetch(`${API_BASE}/api/workspaces/${workspaceId}/search?q=${encodeURIComponent(searchQuery)}`);
+          const d   = await res.json();
+          setSearchResults(Array.isArray(d) ? d : []);
+        } catch {}
+      }, 300);
+      return () => clearTimeout(t);
+    }
+    setSearchResults([]);
   }, [searchQuery, workspaceId]);
 
-  /* submissions */
+  /* ── submissions history ── */
   useEffect(() => {
     if (!workspaceId) return;
-    fetch(`http://127.0.0.1:4000/api/workspaces/${workspaceId}/submissions`)
-      .then(r => r.json()).then(d => Array.isArray(d) && setSubmissionsHistory(d)).catch(() => {});
+    fetch(`${API_BASE}/api/workspaces/${workspaceId}/submissions`)
+      .then(r => r.json())
+      .then(d => Array.isArray(d) && setSubmissionsHistory(d))
+      .catch(() => {});
   }, [workspaceId]);
 
   useEffect(() => { if (activePath) setSelectedPath(activePath); }, [activePath]);
 
+  /* ── workspace init ── */
   const refreshTree = useCallback(async (wsId: string) => {
     try {
-      const res = await fetch(`http://127.0.0.1:4000/api/workspaces/${wsId}/tree`);
+      const res = await fetch(`${API_BASE}/api/workspaces/${wsId}/tree`);
       if (res.ok) { setTree(await res.json()); return true; }
     } catch {}
     return false;
   }, []);
 
-  /* init */
+  const FIXED_WORKSPACE_ID = 'codeplaygroundv1';
+
   useEffect(() => {
     (async () => {
-      const ok = await refreshTree(FIXED_WS);
-      if (ok) { setWorkspaceId(FIXED_WS); return; }
+      const ok = await refreshTree(FIXED_WORKSPACE_ID);
+      if (ok) { setWorkspaceId(FIXED_WORKSPACE_ID); return; }
       try {
-        await fetch('http://127.0.0.1:4000/api/workspaces', {
+        await fetch(`${API_BASE}/api/workspaces`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: FIXED_WS }),
+          body: JSON.stringify({ id: FIXED_WORKSPACE_ID }),
         });
-        setWorkspaceId(FIXED_WS);
-        refreshTree(FIXED_WS);
+        setWorkspaceId(FIXED_WORKSPACE_ID);
+        refreshTree(FIXED_WORKSPACE_ID);
       } catch (e) { console.error('workspace init failed', e); }
     })();
   }, [refreshTree]);
 
-  /* file operations */
+  /* ── file handlers ── */
   const handleSelectFile = async (path: string) => {
     setActivePath(path);
-    setIsMobileOpen(false);
+    setIsMobileMenuOpen(false);
     if (!openFiles.includes(path)) setOpenFiles(p => [...p, path]);
     if (fileContents[path] === undefined && workspaceId) {
       try {
-        const res = await fetch(`http://127.0.0.1:4000/api/workspaces/${workspaceId}/files?path=${encodeURIComponent(path)}`);
-        const d = await res.json();
+        const res = await fetch(`${API_BASE}/api/workspaces/${workspaceId}/files?path=${encodeURIComponent(path)}`);
+        const d   = await res.json();
         setFileContents(p => ({ ...p, [path]: d.content }));
       } catch {}
     }
@@ -155,34 +132,34 @@ export default function Home() {
     if (activePath === path) setActivePath(next.at(-1) ?? '');
   };
 
-  const handleCreateFile = async (parent: string, name: string) => {
+  const handleCreateFile = async (parentPath: string, name: string) => {
     if (!workspaceId) return;
-    const full = parent ? `${parent}/${name}` : name;
-    await fetch(`http://127.0.0.1:4000/api/workspaces/${workspaceId}/files`, {
+    const fullPath = parentPath ? `${parentPath}/${name}` : name;
+    await fetch(`${API_BASE}/api/workspaces/${workspaceId}/files`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename: full, content: '' })
+      body: JSON.stringify({ filename: fullPath, content: '' }),
     });
-    setFileContents(p => ({ ...p, [full]: '' }));
-    setActivePath(full);
-    if (!openFiles.includes(full)) setOpenFiles(p => [...p, full]);
+    setFileContents(p => ({ ...p, [fullPath]: '' }));
+    setActivePath(fullPath);
+    if (!openFiles.includes(fullPath)) setOpenFiles(p => [...p, fullPath]);
     refreshTree(workspaceId);
   };
 
-  const handleCreateFolder = async (parent: string, name: string) => {
+  const handleCreateFolder = async (parentPath: string, name: string) => {
     if (!workspaceId) return;
-    const full = parent ? `${parent}/${name}` : name;
-    await fetch(`http://127.0.0.1:4000/api/workspaces/${workspaceId}/folders`, {
+    const fullPath = parentPath ? `${parentPath}/${name}` : name;
+    await fetch(`${API_BASE}/api/workspaces/${workspaceId}/folders`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: full })
+      body: JSON.stringify({ path: fullPath }),
     });
     refreshTree(workspaceId);
   };
 
   const handleDelete = async (path: string) => {
     if (!workspaceId) return;
-    await fetch(`http://127.0.0.1:4000/api/workspaces/${workspaceId}/files`, {
+    await fetch(`${API_BASE}/api/workspaces/${workspaceId}/files`, {
       method: 'DELETE', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path })
+      body: JSON.stringify({ path }),
     });
     if (activePath === path || activePath.startsWith(path + '/')) setActivePath('');
     setOpenFiles(p => p.filter(f => f !== path && !f.startsWith(path + '/')));
@@ -191,9 +168,9 @@ export default function Home() {
 
   const handleRename = async (oldPath: string, newPath: string) => {
     if (!workspaceId) return;
-    await fetch(`http://127.0.0.1:4000/api/workspaces/${workspaceId}/rename`, {
+    await fetch(`${API_BASE}/api/workspaces/${workspaceId}/rename`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ oldPath, newPath })
+      body: JSON.stringify({ oldPath, newPath }),
     });
     if (fileContents[oldPath] !== undefined) {
       setFileContents(p => { const n = { ...p }; n[newPath] = n[oldPath]; delete n[oldPath]; return n; });
@@ -203,17 +180,17 @@ export default function Home() {
     refreshTree(workspaceId);
   };
 
-  const handleMove = async (src: string, dest: string) => {
-    if (!workspaceId || src === dest || dest.startsWith(src + '/')) return;
-    const name = src.split('/').pop() ?? '';
-    const newPath = dest ? `${dest}/${name}` : name;
-    await fetch(`http://127.0.0.1:4000/api/workspaces/${workspaceId}/rename`, {
+  const handleMove = async (sourcePath: string, destPath: string) => {
+    if (!workspaceId || sourcePath === destPath || destPath.startsWith(sourcePath + '/')) return;
+    const filename = sourcePath.split('/').pop() || '';
+    const newPath  = destPath ? `${destPath}/${filename}` : filename;
+    await fetch(`${API_BASE}/api/workspaces/${workspaceId}/rename`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ oldPath: src, newPath })
+      body: JSON.stringify({ oldPath: sourcePath, newPath }),
     });
-    setFileContents(p => { const n = { ...p }; if (n[src] !== undefined) { n[newPath] = n[src]; delete n[src]; } return n; });
-    setOpenFiles(p => p.map(f => f === src ? newPath : f.startsWith(src + '/') ? f.replace(src, newPath) : f));
-    if (activePath === src || activePath.startsWith(src + '/')) setActivePath(activePath.replace(src, newPath));
+    setFileContents(p => { const n = { ...p }; if (n[sourcePath] !== undefined) { n[newPath] = n[sourcePath]; delete n[sourcePath]; } return n; });
+    setOpenFiles(p => p.map(f => f === sourcePath ? newPath : f.startsWith(sourcePath + '/') ? f.replace(sourcePath, newPath) : f));
+    if (activePath === sourcePath || activePath.startsWith(sourcePath + '/')) setActivePath(activePath.replace(sourcePath, newPath));
     refreshTree(workspaceId);
   };
 
@@ -221,524 +198,598 @@ export default function Home() {
     if (activePath) setFileContents(p => ({ ...p, [activePath]: val ?? '' }));
   };
 
-  const saveAll = async () => {
+  const saveAllFiles = async () => {
     if (!workspaceId) return;
     for (const [path, content] of Object.entries(fileContents)) {
-      await fetch(`http://127.0.0.1:4000/api/workspaces/${workspaceId}/files`, {
+      await fetch(`${API_BASE}/api/workspaces/${workspaceId}/files`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename: path, content: content ?? '' })
+        body: JSON.stringify({ filename: path, content: content ?? '' }),
       }).catch(() => {});
     }
   };
 
-  const detectLang = (f: string) => {
-    if (f.endsWith('.py'))                           return 'python';
-    if (f.endsWith('.js') || f.endsWith('.ts'))     return 'javascript';
-    if (f.endsWith('.cpp') || f.endsWith('.c') || f.endsWith('.cc')) return 'cpp';
-    if (f.endsWith('.go'))                           return 'go';
-    if (f.endsWith('.rs'))                           return 'rust';
-    if (f.endsWith('.rb'))                           return 'ruby';
-    if (f.endsWith('.java'))                         return 'java';
-    if (f.endsWith('.php'))                          return 'php';
-    if (f.endsWith('.swift'))                        return 'swift';
-    return 'python';
+  // Language detection — matches backend LANGUAGE_CONFIG keys
+  const detectLanguage = (f: string): string => {
+    const ext = f.includes('.') ? f.slice(f.lastIndexOf('.')).toLowerCase() : '';
+    const MAP: Record<string, string> = {
+      '.py': 'python', '.pyw': 'python',
+      '.js': 'javascript', '.mjs': 'javascript', '.cjs': 'javascript', '.jsx': 'javascript',
+      '.ts': 'typescript', '.tsx': 'typescript',
+      '.cpp': 'cpp', '.cc': 'cpp', '.cxx': 'cpp',
+      '.c': 'c', '.h': 'c',
+      '.go': 'go',
+      '.rs': 'rust',
+      '.rb': 'ruby',
+      '.java': 'java',
+      '.kt': 'kotlin', '.kts': 'kotlin',
+      '.scala': 'scala',
+      '.php': 'php',
+      '.swift': 'swift',
+      '.cs': 'csharp',
+      '.r': 'r',
+      '.pl': 'perl', '.pm': 'perl',
+      '.lua': 'lua',
+      '.sh': 'bash', '.bash': 'bash',
+      '.hs': 'haskell',
+      '.ex': 'elixir', '.exs': 'elixir',
+      '.dart': 'dart',
+      '.jl': 'julia',
+      '.clj': 'clojure',
+      '.nim': 'nim',
+      '.f': 'fortran', '.f90': 'fortran',
+    };
+    // Return null if no match — backend will auto-detect
+    return MAP[ext] || 'python';
   };
 
-  const handleRun = async () => {
+  const handleRunCode = async () => {
     if (!workspaceId || !activePath) return;
-    await saveAll();
+    setIsRunning(true);
+    await saveAllFiles();
+    // Reset and open terminal first
     setSocketUrl(undefined);
     setIsTerminalOpen(true);
+    setShowGradingPage(false);
+    // Small delay so terminal renders, then connect WebSocket
+    // Pass language=null to let backend auto-detect from filename + content
     setTimeout(() => {
-      setSocketUrl(`ws://127.0.0.1:4000/terminal?workspaceId=${workspaceId}&language=${detectLang(activePath)}&filename=${encodeURIComponent(activePath)}&t=${Date.now()}`);
-    }, 80);
+      const lang = detectLanguage(activePath);
+      const url = `${WS_BASE}/terminal` +
+        `?workspaceId=${encodeURIComponent(workspaceId)}` +
+        `&language=${encodeURIComponent(lang)}` +
+        `&filename=${encodeURIComponent(activePath)}` +
+        `&t=${Date.now()}`;
+      setSocketUrl(url);
+      setIsRunning(false);
+    }, 120);
   };
 
   const handleSubmit = async () => {
     if (!workspaceId || !activePath) return;
     setIsSubmitting(true);
-    await saveAll();
+    await saveAllFiles();
     try {
-      const res = await fetch('http://127.0.0.1:4000/api/submit', {
+      const res  = await fetch(`${API_BASE}/api/submit`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspaceId, language: detectLang(activePath), filename: activePath })
+        body: JSON.stringify({ workspaceId, language: detectLanguage(activePath), filename: activePath }),
       });
       const data = await res.json();
-      setGradingData(data);
+      setGradingData({ score: data.score || 0, summary: data.summary || 'No summary.', failedAreas: data.failedAreas || [], improvementAreas: data.improvementAreas || [] });
       setSubmissionsHistory(p => [data, ...p]);
-      setSidebarTab('submissions');
-      setShowGrading(true);
+      setActiveSidebarTab('submissions');
+      setShowGradingPage(true);
     } catch {
-      setGradingData({ score: 0, summary: 'Backend connection failed.', failedAreas: ['Connection Error'], improvementAreas: ['Start the backend'] });
-      setShowGrading(true);
+      setGradingData({ score: 0, summary: 'Failed to connect to AI Grading Engine.', failedAreas: ['Connection Error'], improvementAreas: ['Start the backend server'] });
+      setShowGradingPage(true);
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const toggleSidebar = (tab: SidebarTab) => {
-    if (isExplorerOpen && sidebarTab === tab) setIsExplorerOpen(false);
-    else { setIsExplorerOpen(true); setSidebarTab(tab); }
+  const toggleSidebar = (tab: typeof activeSidebarTab) => {
+    if (isExplorerOpen && activeSidebarTab === tab) setIsExplorerOpen(false);
+    else { setIsExplorerOpen(true); setActiveSidebarTab(tab); }
   };
 
-  const isPass = (gradingData?.score ?? 0) >= 50;
-  const scoreColor = !gradingData ? '#6366f1' : gradingData.score >= 80 ? '#22c55e' : gradingData.score >= 50 ? '#eab308' : '#ef4444';
-
-  /* ─────────────────── render ─────────────────── */
+  /* ════════════════════════════════════════════════
+     RENDER — RIGID STRUCTURAL GRID
+     ════════════════════════════════════════════════ */
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', background: 'var(--bg-base)', overflow: 'hidden', fontFamily: "'Geist', sans-serif" }}>
+    /*
+     * ROOT CANVAS
+     * h-screen w-screen overflow-hidden flex flex-col
+     * Locks everything to viewport. Zero page scroll.
+     */
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#080810] text-white">
 
-      {/* ── MOBILE TOPBAR ── */}
-      <div className="md:hidden" style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        padding: '0 12px', height: 48, flexShrink: 0,
-        borderBottom: '1px solid var(--border-subtle)',
-        background: 'var(--bg-surface)',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button className="btn-icon" onClick={() => setIsMobileOpen(!isMobileOpen)}>
-            {isMobileOpen ? <X size={18} /> : <Menu size={18} />}
-          </button>
-          <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)', letterSpacing: '-0.02em' }}>
-            Antigravity
-          </span>
-        </div>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <button className="btn-ghost" onClick={handleRun} disabled={!activePath} style={{ height: 30, fontSize: 12 }}>
-            <Play size={12} style={{ color: 'var(--green)' }} fill="currentColor" /> Run
-          </button>
-          <button className="btn-primary" onClick={handleSubmit} disabled={isSubmitting || !activePath} style={{ height: 30, fontSize: 12 }}>
-            {isSubmitting ? '…' : 'Submit'}
-          </button>
-        </div>
-      </div>
+      {/* ═══════════════════════════════════════════
+          HEADER — fixed h-12 (48px), flex-shrink-0
+          Holds app brand + Run/Submit actions
+          ═══════════════════════════════════════════ */}
+      <header className="h-12 flex-shrink-0 w-full flex flex-row items-center justify-between
+                         border-b border-white/[0.06] bg-[#0d0d16] px-3 z-50">
 
-      {/* ── MAIN BODY (flex-row on desktop) ── */}
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-
-        {/* ── ACTIVITY BAR (desktop) ── */}
-        <div className="hidden md:flex" style={{
-          width: 48, flexShrink: 0,
-          background: 'var(--bg-base)',
-          borderRight: '1px solid var(--border-subtle)',
-          flexDirection: 'column',
-          alignItems: 'center',
-          padding: '8px 0',
-          gap: 4,
-        }}>
-          <ActivityIcon icon={Files}      label="Explorer"     active={isExplorerOpen && sidebarTab === 'explorer'}     onClick={() => toggleSidebar('explorer')} />
-          <ActivityIcon icon={Search}     label="Search"       active={isExplorerOpen && sidebarTab === 'search'}       onClick={() => toggleSidebar('search')} />
-          <ActivityIcon icon={ListChecks} label="Submissions"  active={isExplorerOpen && sidebarTab === 'submissions'}  onClick={() => toggleSidebar('submissions')} />
+        {/* Left: Brand + mobile toggle */}
+        <div className="flex flex-row items-center gap-3">
+          {/* Mobile menu button */}
+          <button
+            className="md:hidden p-1.5 rounded text-white/50 hover:text-white hover:bg-white/5 transition-colors"
+            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+          >
+            {isMobileMenuOpen ? <X size={18} /> : <Menu size={18} />}
+          </button>
+          {/* Brand */}
+          <div className="flex flex-row items-center gap-2">
+            <div className="w-6 h-6 rounded-md bg-[#5865f2] flex items-center justify-center flex-shrink-0">
+              <Code2 size={13} strokeWidth={2.5} />
+            </div>
+            <span className="font-bold text-sm text-white tracking-tight hidden sm:block">
+              Code Play
+            </span>
+          </div>
         </div>
 
-        {/* ── SIDEBAR ── */}
-        {(isExplorerOpen || isMobileOpen) && (
-          <div style={{
-            width: 240,
-            flexShrink: 0,
-            background: 'var(--bg-surface)',
-            borderRight: '1px solid var(--border-subtle)',
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden',
-            ...(isMobileOpen ? { position: 'absolute', inset: '48px 0 0 0', zIndex: 100, width: '100%' } : {}),
-          }}>
+        <div className="flex flex-row items-center gap-3">
+          {/* Active File Name Indicator */}
+          {activePath && (
+            <div className="hidden sm:flex items-center px-3 py-1.5 rounded-md bg-white/5 border border-white/10 text-xs text-white/70">
+              <span className="opacity-50 mr-2">Editing:</span>
+              <span className="font-mono">{activePath}</span>
+            </div>
+          )}
 
-            {/* Sidebar header */}
-            <div style={{
-              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-              padding: '0 12px', height: 36,
-              borderBottom: '1px solid var(--border-subtle)',
-              flexShrink: 0,
-            }}>
-              <span style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text-muted)' }}>
-                {(isMobileOpen || sidebarTab === 'explorer') ? 'Explorer' : sidebarTab === 'search' ? 'Search' : 'Submissions'}
+          <button
+            onClick={handleRunCode}
+            disabled={!activePath || isRunning}
+            className="btn-run h-9 px-4 shadow-[0_0_10px_rgba(78,189,92,0.1)]"
+          >
+            {isRunning
+              ? <Loader2 size={14} className="animate-spin" />
+              : <Play size={14} fill="currentColor" />}
+            Run
+          </button>
+
+          <button
+            onClick={handleSubmit}
+            disabled={isSubmitting || !activePath}
+            className="btn-primary h-9 px-4 ml-2"
+          >
+            {isSubmitting ? 'Evaluating…' : 'Submit Code'}
+          </button>
+        </div>
+      </header>
+
+      {/* ═══════════════════════════════════════════
+          WORKSPACE — flex-1 flex flex-row overflow-hidden
+          Sits below header, fills the rest of viewport.
+          Contains activity bar + sidebar + editor area.
+          ═══════════════════════════════════════════ */}
+      <div className="flex-1 flex flex-row w-full overflow-hidden relative z-0">
+
+        {/* ── ACTIVITY BAR — w-14, glass-sidebar ── */}
+        <aside className="hidden md:flex w-14 flex-shrink-0 flex-col items-center py-4 gap-2 glass-sidebar z-20">
+          {(
+            [
+              { tab: 'explorer' as const,    Icon: Code2,       label: 'Explorer' },
+              { tab: 'search' as const,      Icon: Search,      label: 'Search' },
+              { tab: 'submissions' as const, Icon: ListChecks,  label: 'Submissions' },
+            ]
+          ).map(({ tab, Icon, label }) => {
+            const isActive = isExplorerOpen && activeSidebarTab === tab;
+            return (
+              <button
+                key={tab}
+                title={label}
+                onClick={() => toggleSidebar(tab)}
+                className={`relative w-10 h-10 flex items-center justify-center rounded-xl
+                  transition-all duration-200
+                  ${isActive ? 'text-white bg-white/10 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)]' : 'text-white/40 hover:text-white hover:bg-white/5'}`}
+              >
+                {isActive && (
+                  <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-1 h-5 rounded-r-full bg-gradient-to-b from-[#7c6af7] to-[#5865f2] shadow-[0_0_8px_#7c6af7]" />
+                )}
+                <Icon size={20} strokeWidth={isActive ? 2 : 1.75} />
+              </button>
+            );
+          })}
+        </aside>
+
+        {/* ── SIDEBAR — glass-sidebar ── */}
+        {(isExplorerOpen || isMobileMenuOpen) && (
+          <aside
+            className={`
+              flex-shrink-0 flex flex-col h-full glass-sidebar border-r border-white/5 z-10
+              ${isMobileMenuOpen
+                ? 'absolute inset-y-0 left-0 z-40 w-80 shadow-[10px_0_30px_rgba(0,0,0,0.5)]'
+                : 'w-72'
+              }
+            `}
+          >
+            {/* Sidebar header — h-10 */}
+            <div className="h-10 flex-shrink-0 flex flex-row items-center justify-between px-4
+                            border-b border-white/[0.04] bg-black/10">
+              <span className="text-[11px] font-semibold text-white/80 select-none tracking-wide">
+                {activeSidebarTab === 'explorer' ? 'Files'
+                  : activeSidebarTab === 'search' ? 'Search'
+                  : 'Submissions'}
               </span>
-              {(sidebarTab === 'explorer' || isMobileOpen) && (
-                <div style={{ display: 'flex', gap: 2 }}>
-                  <button className="btn-icon" style={{ width: 24, height: 24 }}
-                    onClick={() => setCreatingNode({ path: selectedPath, type: 'file' })} title="New File">
-                    <FilePlus size={14} />
-                  </button>
-                  <button className="btn-icon" style={{ width: 24, height: 24 }}
-                    onClick={() => setCreatingNode({ path: selectedPath, type: 'folder' })} title="New Folder">
-                    <FolderPlus size={14} />
-                  </button>
-                </div>
-              )}
+              <div className="flex flex-row items-center gap-1">
+                {activeSidebarTab === 'explorer' && (
+                  <>
+                    <button
+                      onClick={() => setCreatingNode({ path: selectedPath, type: 'file' })}
+                      title="New File"
+                      className="w-5 h-5 flex items-center justify-center rounded text-white/30
+                                 hover:text-white hover:bg-white/5 transition-colors"
+                    >
+                      <FilePlus size={12} />
+                    </button>
+                    <button
+                      onClick={() => setCreatingNode({ path: selectedPath, type: 'folder' })}
+                      title="New Folder"
+                      className="w-5 h-5 flex items-center justify-center rounded text-white/30
+                                 hover:text-white hover:bg-white/5 transition-colors"
+                    >
+                      <FolderPlus size={12} />
+                    </button>
+                  </>
+                )}
+                <button
+                  className="w-5 h-5 flex items-center justify-center rounded text-white/30
+                             hover:text-white hover:bg-white/5 transition-colors"
+                >
+                  <MoreHorizontal size={12} />
+                </button>
+              </div>
             </div>
 
-            {/* Sidebar content */}
-            <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-              {(sidebarTab === 'explorer' || isMobileOpen) && (
-                <div style={{ flex: 1, overflowY: 'auto' }}>
-                  <FileExplorer
-                    tree={tree}
-                    activePath={activePath}
-                    selectedPath={selectedPath}
-                    setSelectedPath={setSelectedPath}
-                    creatingNode={creatingNode}
-                    setCreatingNode={setCreatingNode}
-                    onSelect={handleSelectFile}
-                    onCreateFile={handleCreateFile}
-                    onCreateFolder={handleCreateFolder}
-                    onRename={handleRename}
-                    onDelete={handleDelete}
-                    onMove={handleMove}
-                  />
-                </div>
+            {/* Sidebar body — flex-1 overflow-y-auto, independent scroll */}
+            <div className="flex-1 overflow-y-auto overflow-x-hidden">
+
+              {/* EXPLORER PANEL */}
+              {(activeSidebarTab === 'explorer' || isMobileMenuOpen) && (
+                <FileExplorer
+                  tree={tree}
+                  activePath={activePath}
+                  selectedPath={selectedPath}
+                  setSelectedPath={setSelectedPath}
+                  creatingNode={creatingNode}
+                  setCreatingNode={setCreatingNode}
+                  onSelect={handleSelectFile}
+                  onCreateFile={handleCreateFile}
+                  onCreateFolder={handleCreateFolder}
+                  onRename={handleRename}
+                  onDelete={handleDelete}
+                  onMove={handleMove}
+                />
               )}
 
-              {sidebarTab === 'search' && !isMobileOpen && (
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-                  <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--border-subtle)' }}>
+              {/* SEARCH PANEL */}
+              {activeSidebarTab === 'search' && !isMobileMenuOpen && (
+                <div className="flex flex-col h-full">
+                  <div className="p-3 border-b border-white/[0.06]">
                     <input
-                      className="input-modern"
+                      type="text"
                       placeholder="Search files…"
                       value={searchQuery}
                       onChange={e => setSearchQuery(e.target.value)}
+                      className="w-full h-7 px-2.5 bg-white/5 border border-white/10 rounded
+                                 text-xs text-white placeholder-white/25
+                                 outline-none focus:border-[#5865f2]/60 transition-colors"
                     />
                   </div>
-                  <div style={{ flex: 1, overflowY: 'auto', padding: '8px 0' }}>
+                  <div className="flex-1 overflow-y-auto py-1">
                     {searchResults.length > 0 ? searchResults.map(r => (
-                      <div key={r.filepath} style={{ marginBottom: 12 }}>
+                      <div key={r.filepath} className="mb-3">
                         <div
                           onClick={() => handleSelectFile(r.filepath)}
-                          style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 12px', cursor: 'pointer', color: 'var(--text-secondary)', fontSize: 12 }}
+                          className="flex items-center gap-1.5 px-3 py-1 cursor-pointer text-white/60
+                                     hover:text-white text-xs"
                         >
-                          {getFileIcon(r.filepath.split('/').pop() ?? '')}
-                          <span style={{ fontWeight: 500, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.filepath}</span>
+                          <ChevronDown size={10} />
+                          {getFileIcon(r.filepath.split('/').pop() || '')}
+                          <span className="font-medium truncate">{r.filepath}</span>
                         </div>
-                        {r.matches?.map((m: any) => (
-                          <div key={m.i} onClick={() => handleSelectFile(r.filepath)}
-                            style={{ padding: '2px 12px 2px 28px', fontSize: 11, fontFamily: 'Geist Mono, monospace', color: 'var(--text-muted)', cursor: 'pointer', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            <span style={{ color: 'var(--text-muted)', marginRight: 8 }}>{m.i + 1}</span>{m.line.trim()}
+                        {r.matches.map(m => (
+                          <div
+                            key={m.i}
+                            onClick={() => handleSelectFile(r.filepath)}
+                            className="pl-8 pr-3 py-0.5 text-[11px] font-mono text-white/35
+                                       hover:bg-white/5 hover:text-white/70 cursor-pointer truncate"
+                          >
+                            <span className="text-white/20 mr-2">{m.i + 1}</span>
+                            {m.line.trim()}
                           </div>
                         ))}
                       </div>
                     )) : (
-                      <p style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: 12, marginTop: 32 }}>
-                        {searchQuery.length > 1 ? 'No results' : 'Type to search…'}
+                      <p className="text-xs text-white/25 text-center mt-10 px-4">
+                        {searchQuery.length > 1 ? 'No results found' : 'Type to search all files…'}
                       </p>
                     )}
                   </div>
                 </div>
               )}
 
-              {sidebarTab === 'submissions' && !isMobileOpen && (
-                <div style={{ flex: 1, overflowY: 'auto', padding: '8px 8px' }}>
+              {/* SUBMISSIONS PANEL */}
+              {activeSidebarTab === 'submissions' && !isMobileMenuOpen && (
+                <div className="p-2 flex flex-col gap-2">
                   {submissionsHistory.length > 0 ? submissionsHistory.map((sub, idx) => {
                     const pass = sub.score >= 50;
                     return (
-                      <div key={sub.id ?? idx}
-                        onClick={() => { setGradingData(sub); setShowGrading(true); }}
-                        style={{
-                          marginBottom: 6, padding: '10px 12px', borderRadius: 8,
-                          border: '1px solid var(--border-subtle)',
-                          background: 'var(--bg-elevated)', cursor: 'pointer',
-                          transition: 'border-color 150ms',
-                        }}
-                        onMouseEnter={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--border-medium)'}
-                        onMouseLeave={e => (e.currentTarget as HTMLElement).style.borderColor = 'var(--border-subtle)'}
+                      <button
+                        key={sub.id || idx}
+                        onClick={() => { setGradingData(sub); setShowGradingPage(true); }}
+                        className="w-full text-left p-2.5 rounded border border-white/[0.06]
+                                   bg-white/[0.02] hover:bg-white/5 hover:border-white/15
+                                   transition-colors"
                       >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                          <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)' }}>Attempt #{submissionsHistory.length - idx}</span>
-                          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{new Date(sub.timestamp ?? Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                        <div className="flex justify-between items-center mb-1">
+                          <span className="text-xs font-medium text-white/60">
+                            Attempt #{submissionsHistory.length - idx}
+                          </span>
+                          <span className="text-[10px] text-white/25">
+                            {new Date(sub.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </span>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <span style={{ fontSize: 20, fontWeight: 700, color: pass ? 'var(--green)' : 'var(--red)', letterSpacing: '-0.04em' }}>{sub.score}</span>
-                          <span style={{ fontSize: 11, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{sub.summary}</span>
+                        <div className="flex items-center gap-2">
+                          <span className={`text-lg font-black leading-none ${pass ? 'text-[#00ff88]' : 'text-[#ff4466]'}`}>
+                            {sub.score}
+                          </span>
+                          <span className="text-[10px] text-white/30 truncate flex-1 leading-tight">
+                            {sub.summary}
+                          </span>
                         </div>
-                      </div>
+                      </button>
                     );
                   }) : (
-                    <p style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: 12, marginTop: 40, lineHeight: 1.6 }}>
+                    <p className="text-xs text-white/25 text-center mt-10 leading-relaxed px-2">
                       No submissions yet.<br />Click Submit to get AI feedback.
                     </p>
                   )}
                 </div>
               )}
             </div>
-          </div>
+          </aside>
         )}
 
-        {/* ── EDITOR + TERMINAL COLUMN ── */}
-        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' }}>
+        {/* ── MAIN EDITOR AREA ── */}
+        <main className="flex-1 flex flex-col min-w-0 bg-transparent relative z-0">
+          
+          {/* Glass Overlay for Editor Background to blend smoothly */}
+          <div className="absolute inset-0 bg-[#0a0a0f]/80 -z-10" />
 
-          {/* ── TAB BAR ── */}
-          <div style={{
-            height: 40, flexShrink: 0,
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-            borderBottom: '1px solid var(--border-subtle)',
-            background: 'var(--bg-surface)',
-            padding: '0 8px 0 0',
-          }}>
-            {/* Tabs */}
-            <div style={{ display: 'flex', alignItems: 'center', flex: 1, overflowX: 'auto', height: '100%' }} className="no-scrollbar">
-              {openFiles.map(fp => {
-                const fname = fp.split('/').pop() ?? '';
-                const isActive = activePath === fp;
+          {/* Editor Header / Breadcrumbs */}
+          <div className="h-10 flex-shrink-0 flex flex-row items-center px-4 border-b border-white/[0.04] bg-black/20 backdrop-blur-md overflow-x-auto [&::-webkit-scrollbar]:hidden">
+            <div className="flex flex-row items-end h-full min-w-0">
+              {openFiles.map(filepath => {
+                const filename = filepath.split('/').pop() || '';
+                const isActive = activePath === filepath;
                 return (
-                  <div key={fp} onClick={() => handleSelectFile(fp)}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: 6,
-                      padding: '0 10px 0 12px', height: '100%',
-                      borderRight: '1px solid var(--border-subtle)',
-                      background: isActive ? 'var(--bg-base)' : 'transparent',
-                      cursor: 'pointer',
-                      flexShrink: 0,
-                      position: 'relative',
-                      transition: 'background 100ms',
-                    }}
+                  <div
+                    key={filepath}
+                    onClick={() => handleSelectFile(filepath)}
+                    className={`
+                      relative h-full flex flex-row items-center gap-1.5
+                      px-3 flex-shrink-0 cursor-pointer transition-colors group
+                      border-r border-white/[0.06]
+                      ${isActive
+                        ? 'bg-[#13131f] text-white'
+                        : 'bg-transparent text-white/40 hover:text-white/70 hover:bg-white/[0.03]'
+                      }
+                    `}
                   >
-                    {isActive && <span style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 1, background: 'var(--accent)' }} />}
-                    {getFileIcon(fname)}
-                    <span style={{ fontSize: 12, fontWeight: isActive ? 500 : 400, color: isActive ? 'var(--text-primary)' : 'var(--text-muted)', whiteSpace: 'nowrap', maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {fname}
+                    {/* Active tab top accent line */}
+                    {isActive && (
+                      <span className="absolute top-0 left-0 right-0 h-px bg-[#5865f2]" />
+                    )}
+                    {getFileIcon(filename)}
+                    <span className="text-xs font-medium max-w-[120px] truncate select-none">
+                      {filename}
                     </span>
                     <button
-                      onClick={e => handleCloseFile(e, fp)}
-                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--text-muted)', borderRadius: 3, flexShrink: 0, opacity: isActive ? 1 : 0.5 }}
-                      onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'var(--bg-overlay)'; (e.currentTarget as HTMLElement).style.color = 'var(--text-primary)'; }}
-                      onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; (e.currentTarget as HTMLElement).style.color = 'var(--text-muted)'; }}
+                      onClick={e => handleCloseFile(e, filepath)}
+                      className={`w-4 h-4 flex items-center justify-center rounded
+                        hover:bg-white/15 text-white/30 hover:text-white transition-colors
+                        ${isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
                     >
-                      <X size={11} />
+                      <X size={10} />
                     </button>
                   </div>
                 );
               })}
             </div>
-
-            {/* Action buttons */}
-            <div className="hidden md:flex" style={{ alignItems: 'center', gap: 6, flexShrink: 0, paddingLeft: 8 }}>
-              <button
-                onClick={() => setIsTerminalOpen(t => !t)}
-                style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  width: 28, height: 28, border: '1px solid',
-                  borderColor: isTerminalOpen ? 'var(--border-medium)' : 'transparent',
-                  background: isTerminalOpen ? 'var(--bg-selected)' : 'transparent',
-                  borderRadius: 6, cursor: 'pointer',
-                  color: isTerminalOpen ? 'var(--text-primary)' : 'var(--text-muted)',
-                  transition: 'all 150ms',
-                }}
-                title="Toggle Terminal"
-              >
-                <SquareTerminal size={14} />
-              </button>
-
-              <button
-                onClick={handleRun}
-                disabled={!activePath}
-                style={{
-                  display: 'flex', alignItems: 'center', gap: 5,
-                  height: 28, padding: '0 12px',
-                  border: '1px solid var(--border-medium)',
-                  background: 'var(--bg-elevated)',
-                  borderRadius: 6, cursor: activePath ? 'pointer' : 'not-allowed',
-                  fontSize: 12, fontWeight: 500, fontFamily: 'Geist, sans-serif',
-                  color: activePath ? 'var(--text-primary)' : 'var(--text-muted)',
-                  opacity: activePath ? 1 : 0.4,
-                  transition: 'all 150ms',
-                }}
-                onMouseEnter={e => { if (activePath) { (e.currentTarget as HTMLElement).style.borderColor = '#22c55e44'; (e.currentTarget as HTMLElement).style.background = 'var(--bg-overlay)'; }}}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--border-medium)'; (e.currentTarget as HTMLElement).style.background = 'var(--bg-elevated)'; }}
-              >
-                <Play size={12} style={{ color: 'var(--green)', flexShrink: 0 }} fill="currentColor" />
-                Run
-              </button>
-
-              <button
-                onClick={handleSubmit}
-                disabled={isSubmitting || !activePath}
-                className="btn-primary"
-                style={{ opacity: (isSubmitting || !activePath) ? 0.4 : 1, cursor: (isSubmitting || !activePath) ? 'not-allowed' : 'pointer' }}
-              >
-                {isSubmitting ? 'Evaluating…' : 'Submit Code'}
-              </button>
-            </div>
           </div>
 
-          {/* ── EDITOR ── */}
-          <div style={{ flex: 1, overflow: 'hidden', background: 'var(--bg-base)' }}>
+          {/* ── EDITOR CANVAS — flex-1 overflow-hidden ── */}
+          <div className="flex-1 overflow-hidden relative bg-[#0b0b14]">
             {activePath ? (
-              <CodeEditor
-                code={fileContents[activePath] ?? ''}
-                onChange={handleCodeChange}
-                language={detectLang(activePath)}
-                workspaceId={workspaceId}
-                filename={activePath}
-              />
+              /* Code editor fills this container 100% */
+              <div className="w-full h-full">
+                <CodeEditor
+                  code={fileContents[activePath] || ''}
+                  onChange={handleCodeChange}
+                  language={detectLanguage(activePath)}
+                  workspaceId={workspaceId}
+                  filename={activePath}
+                />
+              </div>
             ) : (
-              <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 12 }}>
-                <div style={{
-                  width: 56, height: 56, borderRadius: 12,
-                  border: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-elevated)',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                }}>
-                  <Code2 size={24} strokeWidth={1.5} style={{ color: 'var(--text-muted)' }} />
+              /* Empty state — centred, no shift */
+              <div className="w-full h-full flex flex-col items-center justify-center gap-4">
+                <div className="w-14 h-14 rounded-xl border border-white/[0.06] bg-white/[0.03]
+                                flex items-center justify-center">
+                  <Code2 size={24} strokeWidth={1.5} className="text-white/20" />
                 </div>
-                <div style={{ textAlign: 'center' }}>
-                  <p style={{ fontSize: 14, fontWeight: 500, color: 'var(--text-secondary)', marginBottom: 6 }}>No file open</p>
-                  <p style={{ fontSize: 12, color: 'var(--text-muted)', maxWidth: 240, lineHeight: 1.6 }}>
-                    Select a file from the explorer or create a new one to start coding.
+                <div className="text-center">
+                  <p className="text-sm font-medium text-white/40 mb-1">No file open</p>
+                  <p className="text-xs text-white/20 max-w-[200px] leading-relaxed">
+                    Select a file from the explorer to start coding.
                   </p>
                 </div>
               </div>
             )}
           </div>
 
-          {/* ── TERMINAL ── */}
-          {isTerminalOpen && !showGrading && (
-            <div style={{
-              flexShrink: 0,
-              height: 260,
-              background: 'var(--bg-base)',
-              borderTop: '1px solid var(--border-subtle)',
-              display: 'flex',
-              flexDirection: 'column',
-            }}>
-              {/* Terminal header */}
-              <div style={{
-                height: 32, flexShrink: 0,
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                padding: '0 12px',
-                borderBottom: '1px solid var(--border-subtle)',
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Terminal size={12} style={{ color: 'var(--text-muted)' }} />
-                  <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Terminal</span>
+          {/* ── TERMINAL — resizable, slides in below editor ── */}
+          {isTerminalOpen && !showGradingPage && (
+            <div
+              className="flex-shrink-0 flex flex-col border-t border-white/[0.08] bg-[#080810]/95 backdrop-blur-xl shadow-[0_-10px_30px_rgba(0,0,0,0.5)] z-20"
+              style={{ height: terminalHeight }}
+            >
+              {/* Drag handle — grab here to resize */}
+              <div
+                onMouseDown={startTerminalDrag}
+                className="h-1.5 flex-shrink-0 cursor-row-resize bg-transparent terminal-resize-handle group"
+                title="Drag to resize terminal"
+              />
+              {/* Terminal titlebar — h-9 */}
+              <div className="h-9 flex-shrink-0 flex flex-row items-center justify-between
+                              px-4 border-b border-white/[0.04] bg-black/20">
+                <div className="flex flex-row items-center gap-2">
+                  <Terminal size={12} className="text-[#7c6af7]" />
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-white/50 select-none">
+                    Terminal
+                  </span>
                   {activePath && (
-                    <span style={{
-                      fontSize: 10, padding: '1px 6px', borderRadius: 4,
-                      background: 'var(--bg-overlay)', color: 'var(--text-muted)',
-                      border: '1px solid var(--border-subtle)',
-                      fontFamily: 'Geist Mono, monospace',
-                    }}>{detectLang(activePath)}</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-white/5 border border-white/10 text-white/50 font-mono shadow-sm">
+                      {detectLanguage(activePath)}
+                    </span>
+                  )}
+                  {isRunning && (
+                    <span className="text-[10px] text-[#4ebd5c] flex items-center gap-1.5 bg-[#4ebd5c]/10 px-2 py-0.5 rounded border border-[#4ebd5c]/20">
+                      <Loader2 size={10} className="animate-spin" /> running
+                    </span>
                   )}
                 </div>
-                <button className="btn-icon" style={{ width: 22, height: 22 }} onClick={() => setIsTerminalOpen(false)}>
-                  <X size={12} />
-                </button>
+                <div className="flex flex-row items-center gap-2">
+                  {socketUrl && (
+                    <button
+                      onClick={() => { setSocketUrl(undefined); setIsRunning(false); }}
+                      title="Kill process"
+                      className="w-6 h-6 flex items-center justify-center rounded-md
+                                 text-white/40 hover:text-red-400 hover:bg-red-400/10 transition-colors"
+                    >
+                      <Square size={10} />
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setIsTerminalOpen(false)}
+                    className="w-6 h-6 flex items-center justify-center rounded-md
+                               text-white/40 hover:text-white hover:bg-white/10 transition-colors"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
               </div>
-              <div style={{ flex: 1, overflow: 'hidden' }}>
-                <TerminalWindow socketUrl={socketUrl} />
+              {/* Terminal body — flex-1 */}
+              <div className="flex-1 overflow-hidden min-h-0 relative">
+                <TerminalWindow
+                  socketUrl={socketUrl}
+                  onKill={() => { setSocketUrl(undefined); setIsRunning(false); }}
+                />
               </div>
             </div>
           )}
 
-          {/* ── GRADING OVERLAY ── */}
-          {showGrading && gradingData && (
-            <div className="fade-in" style={{
-              position: 'absolute', inset: 0, zIndex: 50,
-              background: 'var(--bg-base)',
-              overflowY: 'auto',
-              display: 'flex',
-              flexDirection: 'column',
-            }}>
+          {/* ══ GRADING OVERLAY — absolute over editor area ══ */}
+          {showGradingPage && gradingData && (
+            <div className="absolute inset-0 bg-[#08080f] z-30 flex flex-col overflow-y-auto">
               {/* Grading header */}
-              <div style={{
-                height: 56, flexShrink: 0,
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                padding: '0 24px',
-                borderBottom: '1px solid var(--border-subtle)',
-                background: 'var(--bg-surface)',
-              }}>
+              <div className="h-12 flex-shrink-0 flex flex-row items-center justify-between
+                              px-6 border-b border-white/[0.06] bg-[#0d0d16]">
+                <h1 className="text-sm font-bold text-white tracking-tight">Assessment Results</h1>
                 <button
-                  onClick={() => setShowGrading(false)}
-                  style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--text-secondary)', background: 'none', border: 'none', cursor: 'pointer', padding: '4px 8px', borderRadius: 6, transition: 'all 150ms' }}
-                  onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'var(--bg-overlay)'; (e.currentTarget as HTMLElement).style.color = 'var(--text-primary)'; }}
-                  onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'none'; (e.currentTarget as HTMLElement).style.color = 'var(--text-secondary)'; }}
-                >
-                  <ArrowLeft size={14} /> Back to Editor
+                  onClick={() => setShowGradingPage(false)}
+                  className="h-7 px-3 flex items-center gap-1.5 rounded border border-white/10
+                             text-white/50 hover:text-white hover:bg-white/5 text-xs transition-colors"
+                  >
+                  <X size={11} /> Close
                 </button>
-                <span style={{ fontSize: 14, fontWeight: 600, letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>Assessment Results</span>
-                <div style={{ width: 100 }} />
               </div>
 
               {/* Grading body */}
-              <div style={{ flex: 1, padding: 32, maxWidth: 900, width: '100%', margin: '0 auto' }}>
-                {/* Score card */}
-                <div style={{
-                  display: 'flex', flexDirection: 'column', alignItems: 'center',
-                  padding: '40px 24px', marginBottom: 24,
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 16, background: 'var(--bg-surface)',
-                  gap: 16,
-                }}>
-                  {/* SVG ring */}
-                  <div style={{ position: 'relative', width: 160, height: 160 }}>
-                    <svg viewBox="0 0 100 100" style={{ width: '100%', height: '100%', transform: 'rotate(-90deg)' }}>
-                      <circle cx="50" cy="50" r="44" fill="none" stroke="var(--bg-overlay)" strokeWidth="7" />
-                      <circle
-                        cx="50" cy="50" r="44" fill="none"
-                        stroke={scoreColor}
-                        strokeWidth="7"
-                        strokeDasharray={`${(gradingData.score / 100) * 276.5} 276.5`}
-                        strokeLinecap="round"
-                        style={{ transition: 'stroke-dasharray 1s cubic-bezier(0.4,0,0.2,1)' }}
-                      />
-                    </svg>
-                    <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2 }}>
-                      <span style={{ fontSize: 42, fontWeight: 700, letterSpacing: '-0.06em', color: scoreColor }}>{gradingData.score}</span>
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>/ 100</span>
+              <div className="flex-1 p-6 md:p-10 max-w-4xl w-full mx-auto">
+                {/* Score + status row */}
+                <div className="flex flex-col md:flex-row gap-6 mb-6">
+                  {/* Score ring card */}
+                  <div className="md:w-72 flex-shrink-0 flex flex-col items-center justify-center
+                                  p-8 rounded-xl border border-white/[0.08] bg-white/[0.02]">
+                    <div className="relative w-36 h-36 mb-5">
+                      <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
+                        <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="8" />
+                        <circle
+                          cx="50" cy="50" r="44" fill="none"
+                          stroke={gradingData.score < 50 ? '#ff4466' : gradingData.score < 80 ? '#f59e0b' : '#00ff88'}
+                          strokeWidth="8"
+                          strokeLinecap="round"
+                          strokeDasharray={`${(gradingData.score / 100) * 276.5} 276.5`}
+                          className="transition-all duration-1000 ease-out"
+                        />
+                      </svg>
+                      <div className="absolute inset-0 flex flex-col items-center justify-center">
+                        <span className="text-4xl font-black tracking-tight leading-none">
+                          {gradingData.score}
+                        </span>
+                        <span className="text-[10px] text-white/30 uppercase tracking-widest mt-1">/ 100</span>
+                      </div>
                     </div>
+                    {gradingData.score < 50 ? (
+                      <div className="text-center w-full">
+                        <p className="text-sm font-bold text-[#ff4466] mb-4">Did Not Pass</p>
+                        <button
+                          onClick={() => setShowGradingPage(false)}
+                          className="w-full h-9 rounded bg-[#ff4466]/10 border border-[#ff4466]/30
+                                     text-[#ff4466] text-sm font-semibold hover:bg-[#ff4466]/20 transition-colors"
+                        >
+                          Retry Challenge
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-sm font-bold text-[#00ff88]">Passed ✓</p>
+                    )}
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    {isPass
-                      ? <><CheckCircle2 size={18} style={{ color: 'var(--green)' }} /><span style={{ fontSize: 16, fontWeight: 600, color: 'var(--green)' }}>Passed</span></>
-                      : <><XCircle size={18} style={{ color: 'var(--red)' }} /><span style={{ fontSize: 16, fontWeight: 600, color: 'var(--red)' }}>Did Not Pass</span></>
-                    }
-                  </div>
+                  {/* Summary + details */}
+                  <div className="flex-1 flex flex-col gap-4 min-w-0">
+                    <div className="p-5 rounded-xl border border-white/[0.08] bg-white/[0.02]">
+                      <div className="flex items-center gap-2 mb-3">
+                        <Bot size={12} className="text-white/30" />
+                        <span className="text-[10px] font-semibold uppercase tracking-widest text-white/30">AI Summary</span>
+                      </div>
+                      <p className="text-sm text-white/70 leading-relaxed">{gradingData.summary}</p>
+                    </div>
 
-                  {!isPass && (
-                    <button className="btn-primary" onClick={() => setShowGrading(false)} style={{ marginTop: 8 }}>
-                      ↩ Retry Challenge
-                    </button>
-                  )}
-                </div>
-
-                {/* Summary */}
-                <div style={{ padding: 20, marginBottom: 16, border: '1px solid var(--border-subtle)', borderRadius: 12, background: 'var(--bg-surface)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 12 }}>
-                    <Bot size={14} style={{ color: 'var(--text-muted)' }} />
-                    <span style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text-muted)' }}>AI Summary</span>
-                  </div>
-                  <p style={{ fontSize: 13, lineHeight: 1.7, color: 'var(--text-secondary)' }}>{gradingData.summary}</p>
-                </div>
-
-                {/* Failures + Improvements */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-                  <div style={{ padding: 20, border: '1px solid rgba(239,68,68,0.2)', borderRadius: 12, background: 'var(--bg-surface)' }}>
-                    <div style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--red)', marginBottom: 12 }}>Areas That Failed</div>
-                    <ul style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                      {gradingData.failedAreas?.length ? gradingData.failedAreas.map((item: string, i: number) => (
-                        <li key={i} style={{ display: 'flex', gap: 8, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                          <XCircle size={14} style={{ color: 'var(--red)', flexShrink: 0, marginTop: 1 }} />
-                          {item}
-                        </li>
-                      )) : <li style={{ fontSize: 12, color: 'var(--text-muted)', fontStyle: 'italic' }}>No critical failures.</li>}
-                    </ul>
-                  </div>
-
-                  <div style={{ padding: 20, border: '1px solid rgba(99,102,241,0.2)', borderRadius: 12, background: 'var(--bg-surface)' }}>
-                    <div style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--accent)', marginBottom: 12 }}>How to Improve</div>
-                    <ul style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                      {gradingData.improvementAreas?.length ? gradingData.improvementAreas.map((item: string, i: number) => (
-                        <li key={i} style={{ display: 'flex', gap: 8, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                          <Sparkles size={14} style={{ color: 'var(--accent)', flexShrink: 0, marginTop: 1 }} />
-                          {item}
-                        </li>
-                      )) : <li style={{ fontSize: 12, color: 'var(--text-muted)', fontStyle: 'italic' }}>No major optimisations needed.</li>}
-                    </ul>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="p-5 rounded-xl border border-[#ff4466]/20 bg-[#ff4466]/[0.03]">
+                        <p className="text-[10px] font-semibold uppercase tracking-widest text-[#ff4466] mb-3">Failed Areas</p>
+                        <ul className="flex flex-col gap-2">
+                          {gradingData.failedAreas?.length ? gradingData.failedAreas.map((item, i) => (
+                            <li key={i} className="flex gap-2 text-xs text-white/60 leading-relaxed">
+                              <X size={12} className="text-[#ff4466] flex-shrink-0 mt-0.5" />
+                              {item}
+                            </li>
+                          )) : <li className="text-xs text-white/25 italic">None detected.</li>}
+                        </ul>
+                      </div>
+                      <div className="p-5 rounded-xl border border-[#5865f2]/20 bg-[#5865f2]/[0.03]">
+                        <p className="text-[10px] font-semibold uppercase tracking-widest text-[#5865f2] mb-3">How to Improve</p>
+                        <ul className="flex flex-col gap-2">
+                          {gradingData.improvementAreas?.length ? gradingData.improvementAreas.map((item, i) => (
+                            <li key={i} className="flex gap-2 text-xs text-white/60 leading-relaxed">
+                              <Sparkles size={12} className="text-[#5865f2] flex-shrink-0 mt-0.5" />
+                              {item}
+                            </li>
+                          )) : <li className="text-xs text-white/25 italic">None needed.</li>}
+                        </ul>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
           )}
-        </div>
+        </main>
       </div>
     </div>
   );

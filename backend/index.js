@@ -7,7 +7,9 @@ const fs = require('fs');
 require('dotenv').config();
 
 const { createWorkspace, saveFile, readFileContent, createFolder, deleteItem, renameItem, getTree, searchFiles, saveAssessment, getAssessment, saveSubmission, getSubmissions, getAllFilesContent, WORKSPACE_DIR } = require('./workspace');
-const { executeCode } = require('./docker');
+const { executeCode, LANGUAGE_CONFIG } = require('./docker');
+const { detectLanguage } = require('./language-detector');
+const { warmImages, isDockerAvailable } = require('./image-manager');
 const { GoogleGenAI } = require('@google/genai');
 
 const app = express();
@@ -23,28 +25,66 @@ const isOpenAI = AI_API_KEY.startsWith('sk-');
 
 const executions = new Map();
 
+// ─── Background Image Pre-warm ───────────────────────────────────────────────
+// Pull the most common language images in the background after server start.
+// This makes first-run execution instant for Python, Node, GCC users.
+(async () => {
+  try {
+    const available = await isDockerAvailable();
+    if (!available) {
+      console.warn('[Server] Docker daemon not reachable. Code execution will fail until Docker is started.');
+      return;
+    }
+    console.log('[Server] Docker available. Starting background image pre-warm (priority 1-2)...');
+    const configs = Object.values(LANGUAGE_CONFIG);
+    warmImages(configs, 2).catch(err => console.warn('[Server] Pre-warm error:', err.message));
+  } catch (e) {
+    console.warn('[Server] Pre-warm skipped:', e.message);
+  }
+})();
+
+const MAX_CONCURRENT_EXECUTIONS = parseInt(process.env.MAX_CONCURRENT_EXECUTIONS || '50', 10);
+
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const workspaceId = url.searchParams.get('workspaceId') || 'codeplaygroundv1';
-  const language = url.searchParams.get('language') || 'python';
-  const filename = url.searchParams.get('filename') || 'main.py';
+  // language can be omitted — auto-detection will kick in
+  const language = url.searchParams.get('language') || null;
+  const filename  = url.searchParams.get('filename')  || 'main.py';
+
+  // Use a unique connection key so multiple tabs don't stomp each other
+  const connId = `${workspaceId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
   const workspaceDir = path.join(WORKSPACE_DIR, workspaceId);
+
+  // Rate Limiting / Max Concurrency
+  if (executions.size >= MAX_CONCURRENT_EXECUTIONS) {
+    ws.send('\x1b[31m[System] Server is currently at maximum capacity. Please try again later.\x1b[0m\r\n');
+    ws.close(1013, 'Try Again Later');
+    return;
+  }
 
   // Ensure workspace folder exists
   if (!fs.existsSync(workspaceDir)) {
     fs.mkdirSync(workspaceDir, { recursive: true });
   }
 
-  ws.send(`\x1b[32m[System] Starting ${language} execution...\x1b[0m\r\n`);
+  // Read file content to improve language auto-detection accuracy
+  let fileContent = '';
+  try {
+    const filePath = path.join(workspaceDir, filename);
+    if (fs.existsSync(filePath)) {
+      fileContent = fs.readFileSync(filePath, 'utf8');
+    }
+  } catch (e) {}
 
-  const execution = executeCode(workspaceDir, language, filename, ws);
-  executions.set(workspaceId, execution);
+  const execution = executeCode(workspaceDir, language, filename, ws, fileContent);
+  executions.set(connId, execution);
 
   ws.on('message', (raw) => {
     try {
       const msg = JSON.parse(raw.toString());
-      const exec = executions.get(workspaceId);
+      const exec = executions.get(connId);
       if (!exec) return;
 
       if (msg.type === 'input') {
@@ -54,23 +94,51 @@ wss.on('connection', (ws, req) => {
       }
     } catch (e) {
       // Plain raw keystroke fallback
-      const exec = executions.get(workspaceId);
+      const exec = executions.get(connId);
       if (exec) exec.write(raw.toString());
     }
   });
 
   ws.on('close', () => {
-    const exec = executions.get(workspaceId);
+    const exec = executions.get(connId);
     if (exec) {
       exec.kill();
-      executions.delete(workspaceId);
+      executions.delete(connId);
     }
   });
+
+  ws.on('error', () => {
+    const exec = executions.get(connId);
+    if (exec) {
+      exec.kill();
+      executions.delete(connId);
+    }
+  });
+});
+
+// ─── Health Check ────────────────────────────────────────────────────────────
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', uptime: process.uptime(), ts: Date.now() });
 });
 
 app.post('/api/workspaces', (req, res) => {
   try {
     const ws = createWorkspace(req.body?.id);
+
+    // Seed new workspaces with starter files so users can hit Run immediately
+    const wsDir = path.join(WORKSPACE_DIR, ws.id);
+    const starterFiles = [
+      { name: 'hello.py',  content: '# Python starter\nprint("Hello, World!")\n' },
+      { name: 'hello.js',  content: '// JavaScript starter\nconsole.log("Hello, World!");\n' },
+      { name: 'hello.cpp', content: '#include <iostream>\nint main() {\n    std::cout << "Hello, World!" << std::endl;\n    return 0;\n}\n' },
+    ];
+    for (const f of starterFiles) {
+      const fpath = path.join(wsDir, f.name);
+      if (!fs.existsSync(fpath)) {
+        fs.writeFileSync(fpath, f.content, 'utf8');
+      }
+    }
+
     res.json(ws);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -388,15 +456,46 @@ app.post('/api/chat', async (req, res) => {
 const { validateCode } = require('./validator');
 
 app.post('/api/validate', async (req, res) => {
-  const { workspaceId, language, filename } = req.body;
+  const { workspaceId, filename } = req.body;
+  // language is optional — validator auto-detects from filename extension
+  let { language } = req.body;
   if (!workspaceId || !filename) return res.status(400).json({ error: 'workspaceId and filename required' });
+
+  // Auto-detect if not provided
+  if (!language) {
+    const detection = detectLanguage(filename);
+    language = detection.language;
+  }
   
   const workspaceDir = path.join(WORKSPACE_DIR, workspaceId);
   try {
     const errors = await validateCode(workspaceDir, language, filename);
-    res.json({ errors });
+    res.json({ errors, language });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── Languages API ─────────────────────────────────────────────────────────
+// Returns list of all supported languages with their Docker images
+app.get('/api/languages', (req, res) => {
+  const langs = Object.entries(LANGUAGE_CONFIG).map(([key, cfg]) => ({
+    key,
+    image:        cfg.image,
+    warmPriority: cfg.warmPriority || null,
+    compileFirst: cfg.compileFirst || false,
+  }));
+  res.json(langs);
+});
+
+// Returns list of available Docker images locally
+app.get('/api/images', async (req, res) => {
+  try {
+    const { listLocalImages } = require('./image-manager');
+    const images = await listLocalImages();
+    res.json(images);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
   }
 });
 

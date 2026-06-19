@@ -1,5 +1,6 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react';
+import React, { useRef, useEffect, useCallback } from 'react';
 import Editor, { useMonaco } from '@monaco-editor/react';
+import { API_BASE } from '@/lib/config';
 
 interface CodeEditorProps {
   code: string;
@@ -9,100 +10,125 @@ interface CodeEditorProps {
   filename?: string;
 }
 
-export default function CodeEditor({ code, onChange, language = 'python', workspaceId, filename }: CodeEditorProps) {
-  const monaco = useMonaco();
-  const editorRef = useRef<any>(null);
-  const debounceTimer = useRef<NodeJS.Timeout | null>(null);
+// Monaco uses different language IDs than our backend keys.
+// Map backend language key → Monaco language ID.
+const MONACO_LANG_MAP: Record<string, string> = {
+  python:     'python',
+  javascript: 'javascript',
+  typescript: 'typescript',
+  cpp:        'cpp',
+  c:          'c',
+  go:         'go',
+  rust:       'rust',
+  ruby:       'ruby',
+  java:       'java',
+  kotlin:     'kotlin',
+  scala:      'scala',
+  php:        'php',
+  swift:      'swift',
+  csharp:     'csharp',
+  r:          'r',
+  perl:       'perl',
+  lua:        'lua',
+  bash:       'shell',
+  haskell:    'haskell',
+  elixir:     'elixir',
+  dart:       'dart',
+  julia:      'julia',
+  clojure:    'clojure',
+  nim:        'nim',
+  fortran:    'fortran',
+};
 
-  const handleEditorDidMount = (editor: any, monacoInstance: any) => {
+export default function CodeEditor({
+  code,
+  onChange,
+  language = 'python',
+  workspaceId,
+  filename,
+}: CodeEditorProps) {
+  const monaco         = useMonaco();
+  const editorRef      = useRef<any>(null);
+  const debounceRef    = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const monacoLang = MONACO_LANG_MAP[language] || language;
+
+  const handleMount = (editor: any) => {
     editorRef.current = editor;
+    // Focus the editor on mount
+    editor.focus();
   };
 
-  const validateCode = useCallback(async () => {
+  // ── Backend syntax validation (debounced) ─────────────────────────────────
+  const validate = useCallback(async () => {
     if (!monaco || !editorRef.current || !workspaceId || !filename) return;
 
-    // Only validate Python, JS, and C++ through our backend. Monaco natively handles JS/TS but we can layer our own checks.
-    if (language !== 'python' && language !== 'cpp' && language !== 'javascript') return;
-
     try {
-      const res = await fetch('http://127.0.0.1:4000/api/validate', {
+      const res = await fetch(`${API_BASE}/api/validate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspaceId, language, filename })
+        body: JSON.stringify({ workspaceId, language, filename }),
       });
-      
+
+      if (!res.ok) return;
       const data = await res.json();
       const model = editorRef.current.getModel();
-      
       if (!model) return;
 
-      if (data.errors && Array.isArray(data.errors)) {
+      if (Array.isArray(data.errors) && data.errors.length > 0) {
         const markers = data.errors.map((err: any) => ({
-          startLineNumber: err.line || 1,
-          startColumn: err.column || 1,
-          endLineNumber: err.line || 1,
-          endColumn: 100, // Approximate end column to draw a visible squiggle
-          message: err.message,
-          severity: monaco.MarkerSeverity.Error,
+          startLineNumber: err.line   || 1,
+          startColumn:     err.column || 1,
+          endLineNumber:   err.line   || 1,
+          endColumn:       999,
+          message:         err.message || 'Syntax error',
+          severity:        monaco.MarkerSeverity.Error,
         }));
-        
-        monaco.editor.setModelMarkers(model, 'backend-validator', markers);
+        monaco.editor.setModelMarkers(model, 'backend-linter', markers);
       } else {
-        monaco.editor.setModelMarkers(model, 'backend-validator', []);
+        // Clear markers when code is clean
+        monaco.editor.setModelMarkers(model, 'backend-linter', []);
       }
-    } catch (err) {
-      console.error('Validation failed:', err);
+    } catch {
+      // Validation is best-effort — don't surface errors to user
     }
   }, [monaco, workspaceId, filename, language]);
 
   useEffect(() => {
-    if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    
-    // Quick debounce to avoid spamming the backend
-    debounceTimer.current = setTimeout(() => {
-      validateCode();
-    }, 600);
-
-    return () => {
-      if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    };
-  }, [code, validateCode]);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(validate, 700);
+    return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
+  }, [code, validate]);
 
   return (
-    <div className="w-full h-full overflow-hidden" style={{ background: 'var(--bg-base)' }}>
+    <div className="w-full h-full overflow-hidden">
       <Editor
         height="100%"
-        defaultLanguage={language}
-        language={language}
+        language={monacoLang}
         theme="vs-dark"
         value={code}
         onChange={onChange}
-        onMount={handleEditorDidMount}
+        onMount={handleMount}
         options={{
-          minimap: { enabled: false },
-          fontSize: 13.5,
-          lineHeight: 1.6,
-          padding: { top: 16, bottom: 16 },
-          fontFamily: '"Geist Mono", "JetBrains Mono", "Cascadia Code", Consolas, monospace',
-          fontLigatures: true,
-          cursorBlinking: 'smooth',
+          minimap:                    { enabled: false },
+          fontSize:                   14,
+          lineHeight:                 22,
+          padding:                    { top: 16, bottom: 16 },
+          fontFamily:                 '"JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace',
+          fontLigatures:              true,
+          cursorBlinking:             'expand',
           cursorSmoothCaretAnimation: 'on',
-          smoothScrolling: true,
-          bracketPairColorization: { enabled: true },
-          formatOnPaste: true,
-          renderLineHighlight: 'gutter',
-          overviewRulerBorder: false,
-          scrollbar: {
-            verticalScrollbarSize: 5,
-            horizontalScrollbarSize: 5,
-            verticalSliderSize: 5,
-            horizontalSliderSize: 5,
-          },
-          lineNumbers: 'on',
-          lineNumbersMinChars: 3,
-          glyphMargin: false,
-          folding: true,
-          automaticLayout: true,
+          smoothScrolling:            true,
+          bracketPairColorization:    { enabled: true },
+          formatOnPaste:              true,
+          tabSize:                    4,
+          insertSpaces:               true,
+          renderWhitespace:           'selection',
+          scrollBeyondLastLine:       false,
+          overviewRulerLanes:         0,
+          hideCursorInOverviewRuler:  true,
+          renderLineHighlight:        'all',
+          suggest:                    { showKeywords: true },
         }}
       />
     </div>

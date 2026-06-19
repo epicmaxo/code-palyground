@@ -1,0 +1,61 @@
+{
+  "title": "Ultimate Azure Deployment Guide for Junior Developers",
+  "description": "Step-by-step instructions to get the AI Coding Playground running perfectly on Azure. Follow this EXACTLY.",
+  "prerequisites": [
+    "A Microsoft Azure Account",
+    "Azure CLI installed on your computer (https://aka.ms/installazurecli)",
+    "An OpenAI API Key (starts with sk-...)",
+    "A Gemini API Key (starts with AIza...)"
+  ],
+  "steps": [
+    {
+      "step_number": 1,
+      "title": "Login to Azure",
+      "action": "Open PowerShell and type: 'az login'",
+      "details": "This will open your web browser. Sign in to your Azure account. Once signed in, you can close the browser. PowerShell will show a JSON response confirming you are logged in.",
+      "expected_result": "You are authenticated with Azure via the command line."
+    },
+    {
+      "step_number": 2,
+      "title": "Insert Your API Keys",
+      "action": "Open 'docker-compose.yml' in the root of the project.",
+      "details": "Go to lines 43-44. Replace 'sk-YOUR-OPENAI-KEY-HERE' with your real OpenAI key. Replace 'AIza-YOUR-GEMINI-KEY-HERE' with your real Gemini key. Save the file. I have already hardcoded placeholders there for you.",
+      "expected_result": "Your API keys are baked into the deployment."
+    },
+    {
+      "step_number": 3,
+      "title": "Run the Deployment Script",
+      "action": "In PowerShell, make sure you are in the project folder (ai-coding-playground). Then run: '.\\azure-deploy.ps1'",
+      "details": "This script automates EVERYTHING. It creates an Azure Resource Group called 'AICodingPlaygroundRG', spins up a Linux Virtual Machine, installs Docker, and starts your code. Just press Enter and let it run. It will take about 3-5 minutes.",
+      "expected_result": "The terminal will print '[ OK] Deployment complete!' and give you a public IP address (e.g., http://20.123.45.67)."
+    },
+    {
+      "step_number": 4,
+      "title": "What the Script Actually Did in Azure (For Your Knowledge)",
+      "action": "Log in to portal.azure.com",
+      "details": "If you look in the Azure Portal, go to 'Resource Groups'. You will see 'AICodingPlaygroundRG'. Inside, you will see a Virtual Machine named 'PlaygroundVM'. If you check the 'Networking' tab for that VM, you will see that ports 80 (HTTP), 443 (HTTPS), and 4000 (Backend API) were opened automatically.",
+      "expected_result": "You understand the cloud infrastructure that was created."
+    },
+    {
+      "step_number": 5,
+      "title": "View the App",
+      "action": "Open your browser and type in the App URL given to you at the end of the script.",
+      "details": "You will see the new glassmorphic UI. Everything is fully connected. The Next.js frontend is running on port 3000 but exposed on port 80 via Nginx. The Node.js backend is running on port 4000.",
+      "expected_result": "The AI Playground loads successfully over the internet."
+    },
+    {
+      "step_number": 6,
+      "title": "Monitor Background Images",
+      "action": "In PowerShell, run the SSH command provided at the end of the script: 'ssh azureuser@YOUR_VM_IP' then run 'tail -f /tmp/prepull.log'",
+      "details": "The backend needs to download the Docker images for Python, Node, C++, etc., before they can be used. This happens automatically in the background. If a language doesn't work immediately, it's because it's still downloading.",
+      "expected_result": "You can watch the Docker images download in real-time."
+    }
+  ],
+  "environment_variables_used_on_vm": {
+    "GEMINI_API_KEY": "Used by the backend to talk to Google Gemini.",
+    "OPENAI_API_KEY": "Used by the backend to talk to OpenAI.",
+    "BACKEND_URL": "Tells the frontend how to reach the API (e.g., http://YOUR_VM_IP:4000).",
+    "HOST_WORKSPACES_DIR": "Tells the Docker containers exactly where user code files are stored on the VM's hard drive (/home/azureuser/app/backend/workspaces).",
+    "EXEC_TIMEOUT_MS": "Limits how long a user's code can run before being killed (set to 300000 = 5 minutes)."
+  }
+}

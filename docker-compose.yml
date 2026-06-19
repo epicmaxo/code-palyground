@@ -1,18 +1,35 @@
-version: '3.8'
+version: '3.9'
 
+# ─── Volumes ───────────────────────────────────────────────────────────────────
+volumes:
+  workspaces:
+    # Named volume — Docker manages the directory.
+    # Override HOST_WORKSPACES_DIR env var if you need a custom host path.
+
+# ─── Services ─────────────────────────────────────────────────────────────────
 services:
+
+  # ── Frontend (Next.js) ──────────────────────────────────────────────────────
   frontend:
-    build: 
+    build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        # Bake the backend URL into the Next.js bundle at build time.
+        # For Azure: set BACKEND_URL=http://YOUR_VM_IP:4000 before running docker compose
+        NEXT_PUBLIC_BACKEND_URL: ${BACKEND_URL:-http://localhost:4000}
     ports:
       - "3000:3000"
     environment:
-      - NEXT_PUBLIC_BACKEND_URL=http://localhost:4000
+      - NODE_ENV=production
+      # Points to the backend — in production this should be your domain/IP
+      - NEXT_PUBLIC_BACKEND_URL=${BACKEND_URL:-http://localhost:4000}
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
+  # ── Backend (Node.js Express + WebSocket) ────────────────────────────────────
   backend:
     build:
       context: ./backend
@@ -21,11 +38,33 @@ services:
       - "4000:4000"
     environment:
       - PORT=4000
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - HOST_WORKSPACES_DIR=${PWD}/backend/workspaces
+      - NODE_ENV=production
+      # AI API keys — HARDCODED AS REQUESTED
+      # NOTE: Replace 'sk-YOUR-OPENAI-KEY-HERE' with your actual key
+      - GEMINI_API_KEY=AIza-YOUR-GEMINI-KEY-HERE
+      - OPENAI_API_KEY=sk-YOUR-OPENAI-KEY-HERE
+      # Execution limits (override as needed)
+      - EXEC_TIMEOUT_MS=${EXEC_TIMEOUT_MS:-300000}
+      - CONTAINER_MEMORY=${CONTAINER_MEMORY:-512m}
+      - CONTAINER_CPUS=${CONTAINER_CPUS:-1.0}
+      - CONTAINER_PIDS=${CONTAINER_PIDS:-100}
+      # HOST_WORKSPACES_DIR must point to the ACTUAL HOST PATH of the workspaces
+      # directory so that sibling Docker containers can volume-mount it correctly.
+      #
+      # On a VM: set to /home/azureuser/app/backend/workspaces
+      # Locally:  leave unset or set to absolute path of ./backend/workspaces
+      - HOST_WORKSPACES_DIR=${HOST_WORKSPACES_DIR:-}
     volumes:
-      # Mount the Docker socket so the backend can spin up sibling containers
+      # Mount Docker socket so backend can spawn sibling language containers
       - /var/run/docker.sock:/var/run/docker.sock
-      # Mount the workspaces directory to persist user files
-      - ./workspaces:/app/workspaces
+      # Mount workspaces for persistence
+      # Using a named volume here; HOST_WORKSPACES_DIR controls the host-side path
+      # for sibling container volume mounts (handled in docker.js)
+      - workspaces:/app/workspaces
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     restart: unless-stopped

@@ -1,76 +1,94 @@
 'use client';
-import React, { useEffect, useRef } from 'react';
+
+/**
+ * TerminalWindow.tsx
+ *
+ * Full xterm.js terminal connected to the backend PTY via WebSocket.
+ *
+ * Features:
+ *  - Clears and reconnects cleanly every time socketUrl changes (i.e. every Run)
+ *  - Shows pull/compile status in real time (streamed from backend)
+ *  - Resize observer keeps terminal cols/rows in sync with container
+ *  - Keyboard input goes directly to the PTY (interactive programs work)
+ *  - "Kill" button terminates the running process
+ *  - Shows detected language badge received from backend messages
+ */
+
+import React, { useEffect, useRef, useCallback } from 'react';
+import { Square } from 'lucide-react';
 
 interface TerminalWindowProps {
   socketUrl?: string;
+  onKill?: () => void;
 }
 
-export default function TerminalWindow({ socketUrl }: TerminalWindowProps) {
-  const terminalRef = useRef<HTMLDivElement>(null);
-  const termRef = useRef<any>(null);
-  const socketRef = useRef<WebSocket | null>(null);
-  const fitAddonRef = useRef<any>(null);
-  const hasInit = useRef(false);
+export default function TerminalWindow({ socketUrl, onKill }: TerminalWindowProps) {
+  const containerRef   = useRef<HTMLDivElement>(null);
+  const termRef        = useRef<any>(null);
+  const fitAddonRef    = useRef<any>(null);
+  const socketRef      = useRef<WebSocket | null>(null);
+  const initDoneRef    = useRef(false);
+  const prevUrlRef     = useRef<string | undefined>(undefined);
 
-  // Initialize xterm only once
+  // ── Initialize xterm.js once (on first mount) ─────────────────────────────
   useEffect(() => {
-    if (hasInit.current || !terminalRef.current) return;
+    if (initDoneRef.current || !containerRef.current) return;
+    initDoneRef.current = true;
 
-    // Dynamic import to avoid SSR issues
     Promise.all([
       import('xterm'),
       import('xterm-addon-fit'),
       import('xterm/css/xterm.css'),
     ]).then(([{ Terminal }, { FitAddon }]) => {
-      if (!terminalRef.current || hasInit.current) return;
+      if (!containerRef.current) return;
 
       const term = new Terminal({
         theme: {
-          background:          '#0a0a0b',  /* var(--bg-base) */
-          foreground:          '#d4d4d8',
-          cursor:              '#6366f1',  /* var(--accent) */
-          cursorAccent:        '#0a0a0b',
-          selectionBackground: 'rgba(99,102,241,0.25)',
-          black:               '#1a1a1c',
-          brightBlack:         '#3a3a3d',
-          red:                 '#ef4444',
-          brightRed:           '#f87171',
-          green:               '#22c55e',
-          brightGreen:         '#4ade80',
-          yellow:              '#eab308',
-          brightYellow:        '#facc15',
-          blue:                '#6366f1',
-          brightBlue:          '#818cf8',
-          magenta:             '#a855f7',
-          brightMagenta:       '#c084fc',
-          cyan:                '#06b6d4',
-          brightCyan:          '#22d3ee',
-          white:               '#d4d4d8',
-          brightWhite:         '#f4f4f5',
+          background:         '#00000000', // transparent
+          foreground:         '#f0f0f0',
+          cursor:             '#7c6af7',
+          cursorAccent:       '#00000000',
+          selectionBackground:'#7c6af744',
+          black:              '#1e1e2e',
+          brightBlack:        '#45475a',
+          red:                '#f38ba8',
+          brightRed:          '#f38ba8',
+          green:              '#4ebd5c',
+          brightGreen:        '#4ebd5c',
+          yellow:             '#f9e2af',
+          brightYellow:       '#f9e2af',
+          blue:               '#89b4fa',
+          brightBlue:         '#89b4fa',
+          magenta:            '#cba6f7',
+          brightMagenta:      '#cba6f7',
+          cyan:               '#94e2d5',
+          brightCyan:         '#94e2d5',
+          white:              '#cdd6f4',
+          brightWhite:        '#ffffff',
         },
-        cursorBlink: true,
-        cursorStyle: 'bar',
-        fontFamily: 'var(--font-geist-mono), "JetBrains Mono", "Cascadia Code", Consolas, monospace',
-        fontSize: 13,
-        lineHeight: 1.5,
-        letterSpacing: 0.3,
-        allowTransparency: true,
-        scrollback: 5000,
+        cursorBlink:        true,
+        cursorStyle:        'bar',
+        fontFamily:         '"JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace',
+        fontSize:           13,
+        lineHeight:         1.45,
+        letterSpacing:      0.3,
+        allowTransparency:  true,
+        scrollback:         10000,
+        convertEol:         true,
       });
 
       const fitAddon = new FitAddon();
       term.loadAddon(fitAddon);
-      term.open(terminalRef.current);
+      term.open(containerRef.current);
 
-      termRef.current = term;
+      termRef.current    = term;
       fitAddonRef.current = fitAddon;
-      hasInit.current = true;
 
+      // ── Fit + resize sync ────────────────────────────────────────────────
       const fit = () => {
-        if (!terminalRef.current?.clientWidth) return;
+        if (!containerRef.current?.clientWidth) return;
         try {
           fitAddon.fit();
-          // Notify backend of new terminal size
           if (socketRef.current?.readyState === WebSocket.OPEN) {
             socketRef.current.send(JSON.stringify({
               type: 'resize',
@@ -78,79 +96,146 @@ export default function TerminalWindow({ socketUrl }: TerminalWindowProps) {
               rows: term.rows,
             }));
           }
-        } catch (e) {}
+        } catch (_) {}
       };
 
-      setTimeout(fit, 100);
-
+      setTimeout(fit, 80);
       const ro = new ResizeObserver(fit);
-      if (terminalRef.current) ro.observe(terminalRef.current);
+      containerRef.current && ro.observe(containerRef.current);
       window.addEventListener('resize', fit);
 
-      // All keystrokes go straight to the PTY — echo is handled server-side
+      // ── Keyboard → PTY ───────────────────────────────────────────────────
       term.onData((data) => {
         if (socketRef.current?.readyState === WebSocket.OPEN) {
+          // Provide immediate visual feedback for Ctrl+C
+          if (data === '\x03') {
+            term.write('^C\r\n');
+          }
           socketRef.current.send(JSON.stringify({ type: 'input', data }));
         }
       });
 
-      term.writeln('\x1b[2m[Terminal ready — click Run to execute your code]\x1b[0m');
+      // Welcome message
+      term.writeln('\x1b[2m[Terminal ready — click \x1b[0m\x1b[32mRun\x1b[0m\x1b[2m to execute your code]\x1b[0m');
 
       return () => {
         ro.disconnect();
         window.removeEventListener('resize', fit);
-        term.dispose();
-        hasInit.current = false;
       };
     });
+
+    // Cleanup on unmount
+    return () => {
+      termRef.current?.dispose();
+      socketRef.current?.close();
+      initDoneRef.current = false;
+    };
   }, []);
 
-  // Connect/reconnect WebSocket whenever socketUrl changes
+  // ── Connect / reconnect WebSocket when socketUrl changes ──────────────────
   useEffect(() => {
+    if (!socketUrl) return;
+
+    // Close previous socket
     if (socketRef.current) {
+      socketRef.current.onmessage = null;
+      socketRef.current.onclose   = null;
+      socketRef.current.onerror   = null;
       socketRef.current.close();
       socketRef.current = null;
     }
 
-    if (!socketUrl) return;
+    const term = termRef.current;
 
-    const ws = new WebSocket(socketUrl);
-    socketRef.current = ws;
+    // Clear terminal and print a separator for the new run
+    if (term && prevUrlRef.current !== undefined) {
+      term.write('\r\n\x1b[2m' + '─'.repeat(Math.max(term.cols - 1, 20)) + '\x1b[0m\r\n');
+    }
+    prevUrlRef.current = socketUrl;
 
-    ws.onopen = () => {
-      // Send current terminal dimensions once connected
-      if (termRef.current && fitAddonRef.current) {
-        try { fitAddonRef.current.fit(); } catch (e) {}
-        ws.send(JSON.stringify({
-          type: 'resize',
-          cols: termRef.current.cols,
-          rows: termRef.current.rows,
-        }));
-      }
+    // Wait a tick for xterm to be initialized if this is the first run
+    const connect = () => {
+      const ws = new WebSocket(socketUrl);
+      socketRef.current = ws;
+
+      ws.onopen = () => {
+        // Send initial terminal dimensions
+        if (termRef.current && fitAddonRef.current) {
+          try { fitAddonRef.current.fit(); } catch (_) {}
+          ws.send(JSON.stringify({
+            type: 'resize',
+            cols: termRef.current.cols,
+            rows: termRef.current.rows,
+          }));
+        }
+      };
+
+      ws.onmessage = (event) => {
+        termRef.current?.write(event.data);
+      };
+
+      ws.onclose = (ev) => {
+        if (ev.code !== 1000 && ev.code !== 1005) {
+          // Abnormal close
+          termRef.current?.write('\r\n\x1b[31m[Connection lost (code ' + ev.code + ')]\x1b[0m\r\n');
+        } else {
+          termRef.current?.write('\r\n\x1b[2m[Session ended]\x1b[0m\r\n');
+        }
+      };
+
+      ws.onerror = () => {
+        termRef.current?.write(
+          '\r\n\x1b[31m[WebSocket error — is the backend running?]\x1b[0m\r\n' +
+          '\x1b[2m[Check: ' + (socketUrl.replace(/\?.*/, '').replace('ws', 'http')) + ']\x1b[0m\r\n'
+        );
+      };
     };
 
-    ws.onmessage = (event) => {
-      termRef.current?.write(event.data);
-    };
-
-    ws.onclose = () => {
-      termRef.current?.write('\r\n\x1b[2m[Process finished]\x1b[0m\r\n');
-    };
-
-    ws.onerror = () => {
-      termRef.current?.write('\r\n\x1b[31m[Connection error — is the backend running?]\x1b[0m\r\n');
-    };
+    // Small delay so xterm is definitely mounted
+    const t = setTimeout(connect, 50);
 
     return () => {
-      ws.close();
+      clearTimeout(t);
+      if (socketRef.current) {
+        socketRef.current.onmessage = null;
+        socketRef.current.onclose   = null;
+        socketRef.current.onerror   = null;
+        socketRef.current.close();
+        socketRef.current = null;
+      }
     };
   }, [socketUrl]);
 
+  // ── Kill handler ──────────────────────────────────────────────────────────
+  const handleKill = useCallback(() => {
+    socketRef.current?.close(1000, 'user-killed');
+    termRef.current?.write('\r\n\x1b[33m[Killed by user]\x1b[0m\r\n');
+    onKill?.();
+  }, [onKill]);
+
   return (
-    <div
-      ref={terminalRef}
-      className="w-full h-full"
-      style={{ background: '#050505' }}
-    />
+    <div className="w-full h-full flex flex-col" style={{ background: '#080810' }}>
+      {/* xterm canvas */}
+      <div
+        ref={containerRef}
+        className="flex-1 min-h-0 overflow-hidden"
+        style={{ padding: '6px 8px' }}
+      />
+      {/* Kill button — only show when connected */}
+      {socketUrl && (
+        <div className="flex-shrink-0 h-6 flex items-center px-3 gap-2
+                        border-t border-white/[0.04] bg-black/20">
+          <button
+            onClick={handleKill}
+            className="flex items-center gap-1 text-[10px] text-white/25
+                       hover:text-red-400 transition-colors"
+            title="Kill process"
+          >
+            <Square size={9} />
+            kill process
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
