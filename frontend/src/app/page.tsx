@@ -93,20 +93,28 @@ export default function Home() {
     return false;
   }, []);
 
-  const FIXED_WORKSPACE_ID = 'codeplaygroundv1';
-
   useEffect(() => {
     (async () => {
-      const ok = await refreshTree(FIXED_WORKSPACE_ID);
-      if (ok) { setWorkspaceId(FIXED_WORKSPACE_ID); return; }
+      // 1. Get the User ID / Workspace ID from the URL (e.g., ?workspaceId=student_123)
+      const urlParams = new URLSearchParams(window.location.search);
+      const targetWorkspaceId = urlParams.get('workspaceId') || 'codeplaygroundv1';
+
+      // 2. Try to load existing workspace
+      const ok = await refreshTree(targetWorkspaceId);
+      if (ok) { 
+        setWorkspaceId(targetWorkspaceId); 
+        return; 
+      }
+      
+      // 3. If it doesn't exist, create it on the backend
       try {
         await fetch(`${API_BASE}/api/workspaces`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: FIXED_WORKSPACE_ID }),
+          body: JSON.stringify({ id: targetWorkspaceId }),
         });
-        setWorkspaceId(FIXED_WORKSPACE_ID);
-        refreshTree(FIXED_WORKSPACE_ID);
+        setWorkspaceId(targetWorkspaceId);
+        refreshTree(targetWorkspaceId);
       } catch (e) { console.error('workspace init failed', e); }
     })();
   }, [refreshTree]);

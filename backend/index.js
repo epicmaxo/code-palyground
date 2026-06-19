@@ -293,6 +293,45 @@ app.put('/api/workspaces/:id/rename', (req, res) => {
   }
 });
 
+// Headless Execution Endpoint via cURL
+app.post('/api/execute', async (req, res) => {
+  const { language, code } = req.body;
+  if (!language || !code) return res.status(400).json({ error: 'language and code required' });
+
+  try {
+    const { createWorkspace, saveFile } = require('./workspace');
+    const { LANGUAGE_CONFIG } = require('./language-detector');
+    const { exec } = require('child_process');
+    const util = require('util');
+    const execPromise = util.promisify(exec);
+    const path = require('path');
+
+    const config = LANGUAGE_CONFIG[language] || LANGUAGE_CONFIG.python;
+    
+    // Create temp workspace and file
+    const ws = createWorkspace();
+    const exts = { python: 'py', javascript: 'js', cpp: 'cpp', c: 'c', go: 'go', rust: 'rs', bash: 'sh' };
+    const ext = exts[language] || 'txt';
+    const filename = `script.${ext}`;
+    saveFile(ws.id, filename, code);
+
+    // Build the simple docker run command
+    const HOST_WORKSPACES_DIR = process.env.HOST_WORKSPACES_DIR || path.join(__dirname, 'workspaces');
+    const hostDir = path.join(HOST_WORKSPACES_DIR, ws.id);
+    const containerName = `headless-${ws.id}`;
+    
+    const WORKDIR = '/app/workspace';
+    let dockerCmd = `docker run --rm --name ${containerName} --network none --memory 512m --cpus 1.0 -v "${hostDir}:${WORKDIR}" -w ${WORKDIR} ${config.image} sh -c "${config.cmd(filename)}"`;
+    
+    // Execute docker headlessly
+    const { stdout, stderr } = await execPromise(dockerCmd, { timeout: 30000 });
+    
+    res.json({ success: true, language, stdout, stderr });
+  } catch (err) {
+    res.status(500).json({ error: err.message, stdout: err.stdout, stderr: err.stderr });
+  }
+});
+
 app.post('/api/submit', async (req, res) => {
   const { workspaceId, language, filename } = req.body;
   

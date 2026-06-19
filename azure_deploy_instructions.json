@@ -57,5 +57,23 @@
     "BACKEND_URL": "Tells the frontend how to reach the API (e.g., http://YOUR_VM_IP:4000).",
     "HOST_WORKSPACES_DIR": "Tells the Docker containers exactly where user code files are stored on the VM's hard drive (/home/azureuser/app/backend/workspaces).",
     "EXEC_TIMEOUT_MS": "Limits how long a user's code can run before being killed (set to 300000 = 5 minutes)."
+  },
+  "database_and_storage_strategy": {
+    "is_postgres_used": false,
+    "how_data_is_stored": "This application DOES NOT use PostgreSQL, MySQL, or MongoDB. It is intentionally designed to be 100% File-System driven.",
+    "where_is_data_saved": "All user files, workspaces, and code submissions are saved directly to the hard drive inside the 'backend/workspaces/' directory.",
+    "why_no_database": "Because users are executing raw code (Python, JS, C++), the Docker containers need literal files to execute. Bypassing a database and writing directly to the host VM's volume mount is significantly faster and removes the need for complex database migrations or DB connection strings.",
+    "data_persistence_in_azure": "The Azure deployment script uses a Docker Volume mapping (see docker-compose.yml line 56). This ensures that even if the backend container crashes or restarts, user code files remain safely persisted on the actual Azure VM's hard drive at '/home/azureuser/app/backend/workspaces'."
+  },
+  "multi_user_architecture": {
+    "how_it_works": "The application supports hundreds of students simultaneously by creating isolated workspaces on the hard drive.",
+    "how_to_use_it": "Simply append '?workspaceId=STUDENT_ID_HERE' to your Playground URL (e.g., http://YOUR_AZURE_IP:3000/?workspaceId=student_123).",
+    "what_happens_under_the_hood": "When a student hits that URL, the backend automatically provisions a secure, isolated folder (/backend/workspaces/student_123) for them. Their code executions and files will never interfere with another student's files."
+  },
+  "headless_api_execution": {
+    "endpoint": "POST /api/execute",
+    "description": "If you want to run code completely headlessly (without the UI, useful for automated testing or integrations), you can send a POST request to port 4000.",
+    "example_curl": "curl -X POST http://YOUR_AZURE_IP:4000/api/execute -H 'Content-Type: application/json' -d '{\"language\": \"python\", \"code\": \"print(123)\"}'",
+    "response": "Returns a JSON object containing the stdout and stderr from the Docker container execution."
   }
 }
