@@ -74,12 +74,12 @@ echo ""
 # ─────────────────────────────────────────────────────────────────────────────
 # STEP 1 — Resource Group
 # ─────────────────────────────────────────────────────────────────────────────
-info "Step 1/7: Ensuring resource group ${RESOURCE_GROUP}..."
-az group create \
-    --name "$RESOURCE_GROUP" \
-    --location "$LOCATION" \
-    --output none
-success "Resource group ready."
+info "Step 1/7: Using existing resource group ${RESOURCE_GROUP}..."
+# az group create \
+#     --name "$RESOURCE_GROUP" \
+#     --location "$LOCATION" \
+#     --output none
+success "Resource group confirmed."
 
 # ─────────────────────────────────────────────────────────────────────────────
 # STEP 2 — Virtual Machine

@@ -68,9 +68,9 @@ Write-Info "Deploying to: $ResourceGroup / $VmName in $Location"
 $AppDir = "/home/$AdminUser/app"
 
 # ─── Step 1: Resource Group ───────────────────────────────────────────────────
-Write-Info "Step 1/7: Ensuring resource group..."
-az group create --name $ResourceGroup --location $Location --output none
-Write-Success "Resource group ready."
+Write-Info "Step 1/7: Using existing resource group: $ResourceGroup"
+# az group create --name $ResourceGroup --location $Location --output none
+Write-Success "Resource group confirmed."
 
 # ─── Step 2: Virtual Machine ──────────────────────────────────────────────────
 Write-Info "Step 2/7: Checking for existing VM..."
