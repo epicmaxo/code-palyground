@@ -12,43 +12,64 @@
       "step_number": 1,
       "title": "Login to Azure",
       "action": "Open PowerShell and type: 'az login'",
-      "details": "This will open your web browser. Sign in to your Azure account. Once signed in, you can close the browser. PowerShell will show a JSON response confirming you are logged in.",
+      "details": "This will open your web browser. Sign in to your Azure account. Once signed in, you can close the browser.",
       "expected_result": "You are authenticated with Azure via the command line."
     },
     {
       "step_number": 2,
       "title": "Insert Your API Keys",
       "action": "Open 'docker-compose.yml' in the root of the project.",
-      "details": "Go to lines 43-44. Replace 'sk-YOUR-OPENAI-KEY-HERE' with your real OpenAI key. Replace 'AIza-YOUR-GEMINI-KEY-HERE' with your real Gemini key. Save the file. I have already hardcoded placeholders there for you.",
+      "details": "Go to lines 43-44. Replace the placeholder text with your real OpenAI and Gemini keys.",
       "expected_result": "Your API keys are baked into the deployment."
     },
     {
       "step_number": 3,
-      "title": "Run the Deployment Script",
-      "action": "In PowerShell, make sure you are in the project folder (ai-coding-playground). Then run: '.\\azure-deploy.ps1'",
-      "details": "This script automates EVERYTHING. It creates an Azure Resource Group called 'AICodingPlaygroundRG', spins up a Linux Virtual Machine, installs Docker, and starts your code. Just press Enter and let it run. It will take about 3-5 minutes.",
-      "expected_result": "The terminal will print '[ OK] Deployment complete!' and give you a public IP address (e.g., http://20.123.45.67)."
+      "title": "Create an Azure Resource Group",
+      "action": "az group create --name AICodingPlaygroundRG --location eastus",
+      "details": "A Resource Group is a logical folder in Azure to hold your Virtual Machine.",
+      "expected_result": "A resource group named 'AICodingPlaygroundRG' is created in the eastus region."
     },
     {
       "step_number": 4,
-      "title": "What the Script Actually Did in Azure (For Your Knowledge)",
-      "action": "Log in to portal.azure.com",
-      "details": "If you look in the Azure Portal, go to 'Resource Groups'. You will see 'AICodingPlaygroundRG'. Inside, you will see a Virtual Machine named 'PlaygroundVM'. If you check the 'Networking' tab for that VM, you will see that ports 80 (HTTP), 443 (HTTPS), and 4000 (Backend API) were opened automatically.",
-      "expected_result": "You understand the cloud infrastructure that was created."
+      "title": "Create the Virtual Machine (CRITICAL STEP)",
+      "action": "az vm create --resource-group AICodingPlaygroundRG --name PlaygroundVM --image Ubuntu2204 --admin-username azureuser --size Standard_B2s --generate-ssh-keys",
+      "details": "We MUST use a Linux Virtual Machine (IaaS) because managed services block the Docker Daemon. This command spins up an Ubuntu 22.04 LTS server and generates SSH keys.",
+      "expected_result": "Azure provisions the VM and prints a JSON block containing your 'publicIpAddress'. Save this IP!"
     },
     {
       "step_number": 5,
-      "title": "View the App",
-      "action": "Open your browser and type in the App URL given to you at the end of the script.",
-      "details": "You will see the new glassmorphic UI. Everything is fully connected. The Next.js frontend is running on port 3000 but exposed on port 80 via Nginx. The Node.js backend is running on port 4000.",
-      "expected_result": "The AI Playground loads successfully over the internet."
+      "title": "Open the Firewalls (Ports 80 and 4000)",
+      "action": "az vm open-port --resource-group AICodingPlaygroundRG --name PlaygroundVM --port 80 --priority 1000\naz vm open-port --resource-group AICodingPlaygroundRG --name PlaygroundVM --port 4000 --priority 1010",
+      "details": "Azure blocks all web traffic by default. This explicitly opens Port 80 for the frontend UI and Port 4000 for the backend API.",
+      "expected_result": "The firewall allows traffic to reach your application."
     },
     {
       "step_number": 6,
-      "title": "Monitor Background Images",
-      "action": "In PowerShell, run the SSH command provided at the end of the script: 'ssh azureuser@YOUR_VM_IP' then run 'tail -f /tmp/prepull.log'",
-      "details": "The backend needs to download the Docker images for Python, Node, C++, etc., before they can be used. This happens automatically in the background. If a language doesn't work immediately, it's because it's still downloading.",
-      "expected_result": "You can watch the Docker images download in real-time."
+      "title": "SSH into the Virtual Machine",
+      "action": "ssh azureuser@<YOUR_PUBLIC_IP>",
+      "details": "Use the IP address you got in Step 4 to securely log into your new Azure server.",
+      "expected_result": "Your terminal is now connected to the Azure VM."
+    },
+    {
+      "step_number": 7,
+      "title": "Install Docker on the Virtual Machine",
+      "action": "sudo apt-get update -y && sudo apt-get install -y docker.io docker-compose-v2 && sudo usermod -aG docker $USER && newgrp docker",
+      "details": "This installs the Docker engine and Docker Compose so we can run our containers. It also gives your user permission to run docker commands.",
+      "expected_result": "Docker is successfully installed and running on the Azure VM."
+    },
+    {
+      "step_number": 8,
+      "title": "Get the Code onto the Server",
+      "action": "git clone https://github.com/YOUR_USERNAME/YOUR_REPO.git ~/ai-coding-playground\ncd ~/ai-coding-playground",
+      "details": "This pulls your code from GitHub directly onto the Azure VM.",
+      "expected_result": "The project files are now physically on the Azure server."
+    },
+    {
+      "step_number": 9,
+      "title": "Start the Application",
+      "action": "export BACKEND_URL='http://<YOUR_PUBLIC_IP>:4000'\ndocker compose build\ndocker compose up -d",
+      "details": "This sets the environment variable so the frontend knows where the backend is, builds both Docker containers, and starts them in the background.",
+      "expected_result": "Both the Next.js frontend and Node.js backend are running simultaneously."
     }
   ],
   "environment_variables_used_on_vm": {
