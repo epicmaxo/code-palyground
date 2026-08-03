@@ -124,21 +124,6 @@ app.get('/api/health', (req, res) => {
 app.post('/api/workspaces', (req, res) => {
   try {
     const ws = createWorkspace(req.body?.id);
-
-    // Seed new workspaces with starter files so users can hit Run immediately
-    const wsDir = path.join(WORKSPACE_DIR, ws.id);
-    const starterFiles = [
-      { name: 'hello.py',  content: '# Python starter\nprint("Hello, World!")\n' },
-      { name: 'hello.js',  content: '// JavaScript starter\nconsole.log("Hello, World!");\n' },
-      { name: 'hello.cpp', content: '#include <iostream>\nint main() {\n    std::cout << "Hello, World!" << std::endl;\n    return 0;\n}\n' },
-    ];
-    for (const f of starterFiles) {
-      const fpath = path.join(wsDir, f.name);
-      if (!fs.existsSync(fpath)) {
-        fs.writeFileSync(fpath, f.content, 'utf8');
-      }
-    }
-
     res.json(ws);
   } catch (error) {
     res.status(500).json({ error: error.message });

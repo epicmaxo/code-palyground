@@ -1,63 +1,55 @@
 @import "tailwindcss";
 
 :root {
-  --bg-app: #050508;
-  --bg-panel: rgba(20, 20, 25, 0.4);
-  --border-light: rgba(255, 255, 255, 0.04);
-  --border-strong: rgba(255, 255, 255, 0.08);
-  --text-main: #f0f0f0;
-  --text-muted: #888899;
-  --accent-glow: rgba(124, 106, 247, 0.15);
+  --bg-app: #030305;
+  --bg-panel: rgba(15, 15, 20, 0.6);
+  --border-light: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text-main: #f8fafc;
+  --text-muted: #94a3b8;
+  --accent-color: #38bdf8;
+  --accent-glow: rgba(56, 189, 248, 0.4);
 }
 
 body {
-  background-color: var(--bg-app);
+  background: radial-gradient(circle at top, #090912 0%, var(--bg-app) 100%);
   color: var(--text-main);
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
 
-/* ── Animated Mesh Background ── */
+/* ── Mesh / Glow Background ── */
 .mesh-bg {
   position: absolute;
   inset: 0;
   z-index: -1;
-  background-image: 
-    radial-gradient(at 0% 0%, rgba(38, 22, 60, 0.5) 0px, transparent 50%),
-    radial-gradient(at 100% 0%, rgba(13, 20, 45, 0.5) 0px, transparent 50%),
-    radial-gradient(at 100% 100%, rgba(20, 10, 30, 0.5) 0px, transparent 50%),
-    radial-gradient(at 0% 100%, rgba(15, 25, 35, 0.5) 0px, transparent 50%);
-  background-size: 200% 200%;
-  animation: mesh-move 20s ease infinite alternate;
+  background: 
+    radial-gradient(circle at 15% 50%, rgba(99, 102, 241, 0.08), transparent 40%),
+    radial-gradient(circle at 85% 30%, rgba(56, 189, 248, 0.08), transparent 40%);
 }
 
-@keyframes mesh-move {
-  0% { background-position: 0% 0%; }
-  100% { background-position: 100% 100%; }
-}
-
-/* ── Glassmorphism Utilities ── */
+/* ── Premium Glassmorphism ── */
 .glass-panel {
   background: var(--bg-panel);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
   border: 1px solid var(--border-light);
-  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.2);
+  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255,255,255,0.05);
 }
 
 .glass-nav {
-  background: rgba(10, 10, 15, 0.6);
+  background: rgba(3, 3, 5, 0.75);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border-bottom: 1px solid var(--border-light);
-  box-shadow: 0 4px 24px 0 rgba(0, 0, 0, 0.4);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
 }
 
 .glass-sidebar {
-  background: rgba(8, 8, 12, 0.4);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(10, 10, 14, 0.65);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
   border-right: 1px solid var(--border-light);
 }
 
@@ -68,24 +60,25 @@ body {
   justify-content: center;
   gap: 0.5rem;
   font-weight: 600;
-  color: #ffffff;
-  background: linear-gradient(135deg, #7c6af7 0%, #5865f2 100%);
-  transition: all 0.2s cubic-bezier(0.25, 0.8, 0.25, 1);
-  border-radius: 0.375rem;
+  color: #000000;
+  background: linear-gradient(135deg, #e0f2fe 0%, #38bdf8 100%);
+  transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+  border-radius: 0.5rem;
   outline: none;
-  border: 1px solid rgba(255,255,255,0.1);
-  box-shadow: 0 4px 14px 0 rgba(90, 100, 240, 0.25);
+  border: none;
   cursor: pointer;
+  font-size: 0.825rem;
+  box-shadow: 0 4px 15px rgba(56, 189, 248, 0.3);
 }
 
 .btn-primary:hover {
-  box-shadow: 0 6px 20px 0 rgba(90, 100, 240, 0.4);
+  background: linear-gradient(135deg, #f0f9ff 0%, #7dd3fc 100%);
+  box-shadow: 0 6px 20px rgba(56, 189, 248, 0.5);
   transform: translateY(-1px);
 }
 
 .btn-primary:active {
   transform: translateY(1px);
-  box-shadow: 0 2px 8px 0 rgba(90, 100, 240, 0.2);
 }
 
 .btn-run {
@@ -94,24 +87,27 @@ body {
   justify-content: center;
   gap: 0.5rem;
   font-weight: 600;
-  color: #4ebd5c;
-  background: rgba(78, 189, 92, 0.05);
-  transition: all 0.2s ease;
-  border-radius: 0.375rem;
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.1);
+  transition: all 0.3s ease;
+  border-radius: 0.5rem;
   outline: none;
-  border: 1px solid rgba(78, 189, 92, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.3);
   cursor: pointer;
+  font-size: 0.825rem;
 }
 
 .btn-run:hover:not(:disabled) {
-  background: rgba(78, 189, 92, 0.1);
-  border-color: rgba(78, 189, 92, 0.4);
-  box-shadow: 0 0 12px rgba(78, 189, 92, 0.2);
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.6);
+  box-shadow: 0 0 15px rgba(56, 189, 248, 0.2);
+  transform: translateY(-1px);
 }
 
 .btn-run:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+  transform: none;
 }
 
 .btn-ghost {
@@ -121,31 +117,31 @@ body {
   gap: 0.5rem;
   font-weight: 500;
   color: var(--text-muted);
-  transition: all 0.15s ease;
+  transition: all 0.2s ease;
   border-radius: 0.375rem;
   cursor: pointer;
   background: transparent;
 }
 
 .btn-ghost:hover {
-  background-color: rgba(255, 255, 255, 0.06);
-  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--text-main);
 }
 
 /* ── Custom Scrollbars ── */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.08);
-  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.2);
 }
 
 .no-scrollbar::-webkit-scrollbar { display: none; }
@@ -157,8 +153,8 @@ body {
 }
 .terminal-resize-handle:hover,
 .terminal-resize-handle:active {
-  background-color: #7c6af7 !important;
-  box-shadow: 0 0 8px rgba(124, 106, 247, 0.6);
+  background-color: var(--accent-color) !important;
+  box-shadow: 0 0 12px var(--accent-glow);
 }
 
 /* ── Monaco Editor Glassmorphism Override ── */
@@ -166,4 +162,23 @@ body {
 .monaco-editor-background, 
 .monaco-editor .margin {
   background-color: transparent !important;
+}
+
+/* ── Animations ── */
+@keyframes float {
+  0% { transform: translateY(0px); }
+  50% { transform: translateY(-5px); }
+  100% { transform: translateY(0px); }
+}
+.animate-float {
+  animation: float 4s ease-in-out infinite;
+}
+
+@keyframes pulse-glow {
+  0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.4); }
+  70% { box-shadow: 0 0 0 10px rgba(56, 189, 248, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+}
+.animate-pulse-glow {
+  animation: pulse-glow 2s infinite;
 }

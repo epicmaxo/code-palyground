@@ -100,23 +100,54 @@ export default function CodeEditor({
     return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
   }, [code, validate]);
 
+  useEffect(() => {
+    if (!monaco) return;
+    monaco.editor.defineTheme('custom-dark-ide', {
+      base: 'vs-dark',
+      inherit: true,
+      rules: [
+        { token: 'comment', foreground: '71717a', fontStyle: 'italic' },
+        { token: 'keyword', foreground: 'ffffff', fontStyle: 'bold' },
+        { token: 'string', foreground: 'a1a1aa' },
+        { token: 'number', foreground: 'e4e4e7' },
+        { token: 'regexp', foreground: 'a1a1aa' },
+        { token: 'type', foreground: 'e4e4e7' },
+        { token: 'class', foreground: 'ffffff' },
+        { token: 'function', foreground: 'ffffff' },
+      ],
+      colors: {
+        'editor.background': '#0d0d0f',
+        'editor.foreground': '#e4e4e7',
+        'editorCursor.foreground': '#ffffff',
+        'editor.lineHighlightBackground': '#18181b',
+        'editorLineNumber.foreground': '#3f3f46',
+        'editorLineNumber.activeForeground': '#ffffff',
+        'editor.selectionBackground': 'rgba(255, 255, 255, 0.08)',
+        'editor.inactiveSelectionBackground': 'rgba(255, 255, 255, 0.04)',
+        'editorWidget.background': '#09090b',
+        'editorWidget.border': 'rgba(255, 255, 255, 0.08)',
+        'editorSuggestWidget.selectedBackground': 'rgba(255, 255, 255, 0.08)',
+      }
+    });
+  }, [monaco]);
+
   return (
     <div className="w-full h-full overflow-hidden">
       <Editor
         height="100%"
         language={monacoLang}
-        theme="vs-dark"
+        theme="custom-dark-ide"
         value={code}
         onChange={onChange}
         onMount={handleMount}
         options={{
           minimap:                    { enabled: false },
-          fontSize:                   14,
+          fontSize:                   13,
           lineHeight:                 22,
           padding:                    { top: 16, bottom: 16 },
           fontFamily:                 '"JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace',
           fontLigatures:              true,
-          cursorBlinking:             'expand',
+          cursorBlinking:             'smooth',
           cursorSmoothCaretAnimation: 'on',
           smoothScrolling:            true,
           bracketPairColorization:    { enabled: true },

@@ -45,25 +45,25 @@ export default function TerminalWindow({ socketUrl, onKill }: TerminalWindowProp
       const term = new Terminal({
         theme: {
           background:         '#00000000', // transparent
-          foreground:         '#f0f0f0',
-          cursor:             '#7c6af7',
+          foreground:         '#e4e4e7',
+          cursor:             '#ffffff',
           cursorAccent:       '#00000000',
-          selectionBackground:'#7c6af744',
-          black:              '#1e1e2e',
-          brightBlack:        '#45475a',
-          red:                '#f38ba8',
-          brightRed:          '#f38ba8',
-          green:              '#4ebd5c',
-          brightGreen:        '#4ebd5c',
-          yellow:             '#f9e2af',
-          brightYellow:       '#f9e2af',
-          blue:               '#89b4fa',
-          brightBlue:         '#89b4fa',
-          magenta:            '#cba6f7',
-          brightMagenta:      '#cba6f7',
-          cyan:               '#94e2d5',
-          brightCyan:         '#94e2d5',
-          white:              '#cdd6f4',
+          selectionBackground:'rgba(255, 255, 255, 0.15)',
+          black:              '#09090b',
+          brightBlack:        '#27272a',
+          red:                '#71717a',
+          brightRed:          '#a1a1aa',
+          green:              '#ffffff',
+          brightGreen:        '#ffffff',
+          yellow:             '#a1a1aa',
+          brightYellow:       '#e4e4e7',
+          blue:               '#a1a1aa',
+          brightBlue:         '#e4e4e7',
+          magenta:            '#71717a',
+          brightMagenta:      '#a1a1aa',
+          cyan:               '#a1a1aa',
+          brightCyan:         '#e4e4e7',
+          white:              '#e4e4e7',
           brightWhite:        '#ffffff',
         },
         cursorBlink:        true,
@@ -214,7 +214,7 @@ export default function TerminalWindow({ socketUrl, onKill }: TerminalWindowProp
   }, [onKill]);
 
   return (
-    <div className="w-full h-full flex flex-col" style={{ background: '#080810' }}>
+    <div className="w-full h-full flex flex-col bg-[#0d0d0f]">
       {/* xterm canvas */}
       <div
         ref={containerRef}
@@ -224,11 +224,11 @@ export default function TerminalWindow({ socketUrl, onKill }: TerminalWindowProp
       {/* Kill button — only show when connected */}
       {socketUrl && (
         <div className="flex-shrink-0 h-6 flex items-center px-3 gap-2
-                        border-t border-white/[0.04] bg-black/20">
+                        border-t border-white/[0.04] bg-[#09090b]">
           <button
             onClick={handleKill}
             className="flex items-center gap-1 text-[10px] text-white/25
-                       hover:text-red-400 transition-colors"
+                       hover:text-white/60 transition-colors"
             title="Kill process"
           >
             <Square size={9} />

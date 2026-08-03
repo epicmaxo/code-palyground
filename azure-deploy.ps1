@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Azure deployment for AI Coding Playground (Windows / PowerShell version)
 
@@ -30,18 +30,24 @@
 #>
 
 param(
-    [string]$ResourceGroup = $env:RESOURCE_GROUP ?? "AICodingPlaygroundRG",
-    [string]$Location      = $env:LOCATION      ?? "eastus",
-    [string]$VmName        = $env:VM_NAME        ?? "PlaygroundVM",
+    [string]$ResourceGroup = "",
+    [string]$Location      = "",
+    [string]$VmName        = "",
     [string]$AdminUser     = "azureuser",
     [string]$VmSize        = "Standard_D2s_v3",
     [int]   $OsDiskSizeGb  = 64,
-    [string]$GeminiApiKey  = $env:GEMINI_API_KEY  ?? "",
-    [string]$OpenAiApiKey  = $env:OPENAI_API_KEY  ?? ""
+    [string]$GeminiApiKey  = "",
+    [string]$OpenAiApiKey  = ""
 )
 
-Set-StrictMode -Version Latest
-$ErrorActionPreference = "Stop"
+if (-not $ResourceGroup) { if ($env:RESOURCE_GROUP) { $ResourceGroup = $env:RESOURCE_GROUP } else { $ResourceGroup = "AICodingPlaygroundRG" } }
+if (-not $Location)      { if ($env:LOCATION)      { $Location      = $env:LOCATION }      else { $Location      = "eastus" } }
+if (-not $VmName)        { if ($env:VM_NAME)        { $VmName        = $env:VM_NAME }        else { $VmName        = "PlaygroundVM" } }
+if (-not $GeminiApiKey)  { if ($env:GEMINI_API_KEY)  { $GeminiApiKey  = $env:GEMINI_API_KEY } }
+if (-not $OpenAiApiKey)  { if ($env:OPENAI_API_KEY)  { $OpenAiApiKey  = $env:OPENAI_API_KEY } }
+
+# Set-StrictMode -Version Latest
+$ErrorActionPreference = "Continue"
 
 # ─── Colors ──────────────────────────────────────────────────────────────────
 function Write-Info    { param($m) Write-Host "[INFO] $m" -ForegroundColor Cyan }
@@ -78,39 +84,24 @@ $VmExists = az vm show --resource-group $ResourceGroup --name $VmName --query id
 
 if (-not $VmExists) {
     Write-Info "Creating VM $VmName ($VmSize, Ubuntu 22.04, ${OsDiskSizeGb}GB disk)..."
-    az vm create `
-        --resource-group $ResourceGroup `
-        --name $VmName `
-        --image Ubuntu2204 `
-        --admin-username $AdminUser `
-        --generate-ssh-keys `
-        --size $VmSize `
-        --os-disk-size-gb $OsDiskSizeGb `
-        --public-ip-sku Standard `
-        --output none
+    az vm create --resource-group $ResourceGroup --name $VmName --image Ubuntu2204 --admin-username $AdminUser --generate-ssh-keys --size $VmSize --os-disk-size-gb $OsDiskSizeGb --public-ip-sku Standard --output none
     Write-Success "VM created."
 } else {
-    Write-Success "VM already exists — skipping creation."
+    Write-Success "VM already exists - skipping creation."
 }
 
 # ─── Step 3: Network Security Group ──────────────────────────────────────────
 Write-Info "Step 3/7: Opening firewall ports..."
+$ExistingNsg = az network nsg list --resource-group $ResourceGroup --query "[0].name" -o tsv 2>$null
 $NsgName = "${VmName}NSG"
+if ($ExistingNsg) { $NsgName = $ExistingNsg }
 $ports = @(
     @{ port="80";   prio="1001"; name="AllowHTTP"   },
     @{ port="443";  prio="1002"; name="AllowHTTPS"  },
     @{ port="4000"; prio="1003"; name="AllowBackend"}
 )
 foreach ($p in $ports) {
-    az network nsg rule create `
-        --resource-group $ResourceGroup `
-        --nsg-name $NsgName `
-        --name $p.name `
-        --protocol tcp `
-        --priority $p.prio `
-        --destination-port-range $p.port `
-        --access Allow `
-        --output none 2>$null
+    az network nsg rule create --resource-group $ResourceGroup --nsg-name $NsgName --name $p.name --protocol tcp --priority $p.prio --destination-port-range $p.port --access Allow --output none 2>$null
 }
 Write-Success "Ports 80, 443, 4000 open."
 
@@ -140,8 +131,9 @@ $LocalPath = (Get-Location).Path
 # Create remote directory
 ssh @SshOpts "${AdminUser}@${VmIp}" "mkdir -p $AppDir"
 
-# Try rsync first (available in Git Bash), fall back to SCP
+$tarAvail = Get-Command "tar" -ErrorAction SilentlyContinue
 $rsyncAvail = Get-Command "rsync" -ErrorAction SilentlyContinue
+
 if ($rsyncAvail) {
     rsync -az --progress `
         --exclude="node_modules" `
@@ -151,9 +143,11 @@ if ($rsyncAvail) {
         -e "ssh $($SshOpts -join ' ')" `
         "$LocalPath/" `
         "${AdminUser}@${VmIp}:$AppDir/"
+} elseif ($tarAvail) {
+    Write-Info "Packaging and streaming code via tar..."
+    tar --exclude="node_modules" --exclude=".next" --exclude=".git" --exclude="*.log" -czf - -C "$LocalPath" . | ssh @SshOpts "${AdminUser}@${VmIp}" "tar -xzf - -C $AppDir"
 } else {
-    Write-Warn "rsync not found, using SCP (slower). Install Git for Windows for faster deploys."
-    # scp the directory tree — this is slower but always available
+    Write-Warn "rsync and tar not found, using SCP."
     $items = Get-ChildItem -Path $LocalPath -Exclude @("node_modules", ".next", ".git", "*.log")
     foreach ($item in $items) {
         scp @SshOpts -r $item.FullName "${AdminUser}@${VmIp}:$AppDir/"
@@ -258,8 +252,8 @@ cp "`$APP_DIR/.env" "`$APP_DIR/backend/.env"
 mkdir -p "`$APP_DIR/backend/workspaces"
 chmod 777 "`$APP_DIR/backend/workspaces"
 
-# Source .env so BACKEND_URL is exported and picked up by docker-compose build args
-set -a; source .env; set +a
+cd "`$APP_DIR"
+set -a; [ -f .env ] && source .env; set +a
 
 # Pull/build images
 docker compose pull --ignore-pull-failures 2>/dev/null || true
@@ -277,7 +271,7 @@ nohup bash -c '
 echo "[VM] Setup complete! App at: http://`${VM_IP}"
 "@
 
-$setupScript | ssh @SshOpts "${AdminUser}@${VmIp}" "bash -s"
+$setupScript | ssh @SshOpts "${AdminUser}@${VmIp}" "sudo bash -s"
 
 # ─── Done ─────────────────────────────────────────────────────────────────────
 Write-Host ""

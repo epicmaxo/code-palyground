@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import {
   ChevronRight, Trash2, Edit2,
   File as FileIcon, Terminal, Braces,
-  FolderOpen, Folder, Code2
+  FolderOpen, Folder, Code2,
+  FilePlus, FolderPlus, FileCode, FileJson, FileText
 } from 'lucide-react';
 
 export type FileNode = {
@@ -28,94 +29,49 @@ export interface FileExplorerProps {
 }
 
 /* ══════════════════════════════════════════════════════
-   ICON SYSTEM — Muted devicon-inspired, tightly sized
-   Each icon: 15×15, consistent visual weight
+   ICON SYSTEM — Capsule-pill language badges & standard folders
    ══════════════════════════════════════════════════════ */
-
-const ICON_SIZE = 17;
 
 const FolderSvg = ({ isOpen }: { isOpen: boolean }) => (
   isOpen
-    ? <FolderOpen size={ICON_SIZE} strokeWidth={1.5} className="shrink-0 text-[#8b949e]" />
-    : <Folder size={ICON_SIZE} strokeWidth={1.5} className="shrink-0 text-[#6e7681]" />
-);
-
-const ReactSvg = () => (
-  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 100 100" fill="none" className="shrink-0">
-    <ellipse cx="50" cy="50" rx="14" ry="38" transform="rotate(30 50 50)" stroke="#5ccfe6" strokeWidth="4.5" strokeOpacity="0.6" />
-    <ellipse cx="50" cy="50" rx="14" ry="38" transform="rotate(90 50 50)" stroke="#5ccfe6" strokeWidth="4.5" strokeOpacity="0.6" />
-    <ellipse cx="50" cy="50" rx="14" ry="38" transform="rotate(150 50 50)" stroke="#5ccfe6" strokeWidth="4.5" strokeOpacity="0.6" />
-    <circle cx="50" cy="50" r="5.5" fill="#5ccfe6" fillOpacity="0.7" />
-  </svg>
-);
-
-const TsSvg = () => (
-  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" className="shrink-0">
-    <rect x="1.5" y="1.5" width="21" height="21" rx="3" fill="#3178c6" fillOpacity="0.5" />
-    <text x="12" y="16.5" textAnchor="middle" fill="white" fillOpacity="0.85" fontSize="10" fontWeight="800" fontFamily="Inter,system-ui,sans-serif">TS</text>
-  </svg>
-);
-
-const JsSvg = () => (
-  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" className="shrink-0">
-    <rect x="1.5" y="1.5" width="21" height="21" rx="3" fill="#f0db4f" fillOpacity="0.35" />
-    <text x="12" y="16.5" textAnchor="middle" fill="white" fillOpacity="0.8" fontSize="10" fontWeight="800" fontFamily="Inter,system-ui,sans-serif">JS</text>
-  </svg>
-);
-
-const PySvg = () => (
-  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" className="shrink-0">
-    <rect x="1.5" y="1.5" width="21" height="21" rx="3" fill="#3572A5" fillOpacity="0.45" />
-    <text x="12" y="16.5" textAnchor="middle" fill="white" fillOpacity="0.85" fontSize="9" fontWeight="800" fontFamily="Inter,system-ui,sans-serif">PY</text>
-  </svg>
-);
-
-const HtmlSvg = () => (
-  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" className="shrink-0">
-    <rect x="1.5" y="1.5" width="21" height="21" rx="3" fill="#e44d26" fillOpacity="0.35" />
-    <text x="12" y="16" textAnchor="middle" fill="white" fillOpacity="0.8" fontSize="8" fontWeight="800" fontFamily="Inter,system-ui,sans-serif">{"<>"}</text>
-  </svg>
-);
-
-const CssSvg = () => (
-  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" className="shrink-0">
-    <rect x="1.5" y="1.5" width="21" height="21" rx="3" fill="#264de4" fillOpacity="0.35" />
-    <text x="12" y="16" textAnchor="middle" fill="white" fillOpacity="0.8" fontSize="8" fontWeight="700" fontFamily="Inter,system-ui,sans-serif">{"#"}</text>
-  </svg>
-);
-
-const MdSvg = () => (
-  <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 24 24" fill="none" className="shrink-0">
-    <rect x="2" y="3" width="20" height="18" rx="2.5" stroke="#8b949e" strokeWidth="1" strokeOpacity="0.5" fill="white" fillOpacity="0.03" />
-    <path d="M6 15V9l3 4 3-4v6M16 12h2m-1-1v4" stroke="#8b949e" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" strokeOpacity="0.6" />
-  </svg>
-);
-
-const JsonSvg = () => (
-  <Braces size={ICON_SIZE} strokeWidth={1.4} className="text-[#6e7681] shrink-0" />
-);
-
-const ShellSvg = () => (
-  <Terminal size={ICON_SIZE} strokeWidth={1.4} className="text-[#6e7681] shrink-0" />
-);
-
-const GenericFileSvg = () => (
-  <FileIcon size={ICON_SIZE} strokeWidth={1.4} className="text-[#484f58] shrink-0" />
+    ? <FolderOpen size={14} strokeWidth={1.5} className="shrink-0 text-zinc-400" />
+    : <Folder size={14} strokeWidth={1.5} className="shrink-0 text-zinc-500" />
 );
 
 export const getFileIcon = (filename: string) => {
-  const ext = filename.split('.').pop()?.toLowerCase();
+  const ext = filename.split('.').pop()?.toLowerCase() || '';
 
-  if (ext === 'tsx' || ext === 'jsx') return <ReactSvg />;
-  if (ext === 'ts') return <TsSvg />;
-  if (ext === 'js' || ext === 'cjs' || ext === 'mjs') return <JsSvg />;
-  if (ext === 'py' || ext === 'pyw') return <PySvg />;
-  if (ext === 'html' || ext === 'htm') return <HtmlSvg />;
-  if (ext === 'css' || ext === 'scss' || ext === 'sass' || ext === 'less') return <CssSvg />;
-  if (ext === 'md' || ext === 'markdown') return <MdSvg />;
-  if (ext === 'json') return <JsonSvg />;
-  if (ext === 'sh' || ext === 'bash' || ext === 'zsh') return <ShellSvg />;
-  return <GenericFileSvg />;
+  if (['py'].includes(ext)) {
+    return <FileCode size={14} className="shrink-0 text-sky-400" />;
+  }
+  if (['js', 'jsx'].includes(ext)) {
+    return <FileCode size={14} className="shrink-0 text-amber-400" />;
+  }
+  if (['ts', 'tsx'].includes(ext)) {
+    return <FileCode size={14} className="shrink-0 text-blue-400" />;
+  }
+  if (['html'].includes(ext)) {
+    return <FileCode size={14} className="shrink-0 text-orange-500" />;
+  }
+  if (['css'].includes(ext)) {
+    return <FileCode size={14} className="shrink-0 text-indigo-400" />;
+  }
+  if (['rs'].includes(ext)) {
+    return <FileCode size={14} className="shrink-0 text-orange-600" />;
+  }
+  if (['go'].includes(ext)) {
+    return <FileCode size={14} className="shrink-0 text-cyan-400" />;
+  }
+  if (['cpp', 'cc', 'c', 'h'].includes(ext)) {
+    return <FileCode size={14} className="shrink-0 text-blue-500" />;
+  }
+  if (['json', 'yaml', 'yml', 'toml'].includes(ext)) {
+    return <FileJson size={14} className="shrink-0 text-emerald-400" />;
+  }
+  if (['sh', 'bash', 'ps1', 'bat'].includes(ext)) {
+    return <Terminal size={14} className="shrink-0 text-green-400" />;
+  }
+  return <FileText size={14} className="shrink-0 text-zinc-400" />;
 };
 
 /* ══════════════════════════════════════════════════════
@@ -166,13 +122,13 @@ const CreateInput = ({
       style={{ paddingLeft: `${level * 18 + 22}px`, paddingRight: '12px' }}
     >
       <IndentGuides level={level} />
-      {type === 'folder' ? <FolderSvg isOpen={false} /> : <GenericFileSvg />}
+      {type === 'folder' ? <FolderSvg isOpen={false} /> : <FileIcon size={14} className="text-zinc-500 shrink-0" />}
       <input
         autoFocus
-        className="bg-white/[0.04] border border-white/10 focus:border-[#5865f2]/50
+        className="bg-black/40 border border-sky-500/30 focus:border-sky-400 focus:shadow-[0_0_10px_rgba(56,189,248,0.3)]
                    rounded px-2 outline-none text-sm text-white/90
-                   placeholder-white/20 flex-1 min-w-0 h-6
-                   font-[Inter,system-ui,sans-serif] transition-colors"
+                   placeholder-white/30 flex-1 min-w-0 h-6
+                   font-[Inter,system-ui,sans-serif] transition-all"
         value={val}
         placeholder={`New ${type}…`}
         onChange={(e) => setVal(e.target.value)}
@@ -266,14 +222,14 @@ const TreeNode = ({
           rounded-md mx-1 mb-[1px]
           transition-all duration-75 ease-out
           ${isActive
-            ? 'bg-white/[0.08] text-[#e6edf3]'
+            ? 'bg-sky-500/10 text-sky-100 border border-sky-500/20 shadow-[0_0_10px_rgba(56,189,248,0.1)]'
             : isDragOver
-              ? 'bg-[#5865f2]/[0.08] ring-1 ring-[#5865f2]/30 text-[#e6edf3]'
+              ? 'bg-sky-500/20 ring-1 ring-sky-400 text-white'
               : isSelectedCtx && !isActive
-                ? 'bg-white/[0.04] text-[#8b949e]'
-                : 'text-[#8b949e]'
+                ? 'bg-white/[0.02] text-zinc-300'
+                : 'text-zinc-400'
           }
-          ${!isActive && !isDragOver ? 'hover:bg-white/[0.05] hover:text-[#c9d1d9]' : ''}
+          ${!isActive && !isDragOver ? 'hover:bg-white/[0.06] hover:text-white' : ''}
         `}
         style={{ paddingLeft: `${level * 18 + 10}px`, paddingRight: '8px' }}
         onMouseEnter={() => setIsHovered(true)}
@@ -283,9 +239,8 @@ const TreeNode = ({
         {/* Indent guide lines */}
         <IndentGuides level={level} />
 
-        {/* Active accent */}
         {isActive && (
-          <span className="absolute left-0 top-[7px] bottom-[7px] w-[2px] rounded-full bg-[#5865f2]" />
+          <span className="absolute left-0 top-[7px] bottom-[7px] w-[2px] rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.8)]" />
         )}
 
         {/* Left: chevron + icon + label */}
@@ -307,11 +262,11 @@ const TreeNode = ({
 
           {/* Name */}
           {isRenaming ? (
-            <input
+              <input
               autoFocus
-              className="bg-white/[0.04] border border-white/15 focus:border-[#5865f2]/50
+              className="bg-black/40 border border-sky-500/30 focus:border-sky-400 focus:shadow-[0_0_10px_rgba(56,189,248,0.3)]
                          rounded px-2 outline-none text-sm text-white/90 flex-1
-                         min-w-0 h-6 font-[Inter,system-ui,sans-serif] transition-colors"
+                         min-w-0 h-6 font-[Inter,system-ui,sans-serif] transition-all"
               value={renameValue}
               onChange={(e) => setRenameValue(e.target.value)}
               onBlur={handleRenameSubmit}
@@ -334,6 +289,26 @@ const TreeNode = ({
                        transition-opacity duration-75"
             onClick={(e) => e.stopPropagation()}
           >
+            {isFolder && (
+              <>
+                <button
+                  title="New File"
+                  className="w-6 h-6 flex items-center justify-center rounded-[4px]
+                             text-[#484f58] hover:text-[#c9d1d9] hover:bg-white/[0.08] transition-colors"
+                  onClick={() => props.setCreatingNode({ path: node.path, type: 'file' })}
+                >
+                  <FilePlus size={12} strokeWidth={1.5} />
+                </button>
+                <button
+                  title="New Folder"
+                  className="w-6 h-6 flex items-center justify-center rounded-[4px]
+                             text-[#484f58] hover:text-[#c9d1d9] hover:bg-white/[0.08] transition-colors"
+                  onClick={() => props.setCreatingNode({ path: node.path, type: 'folder' })}
+                >
+                  <FolderPlus size={12} strokeWidth={1.5} />
+                </button>
+              </>
+            )}
             <button
               title="Rename"
               className="w-6 h-6 flex items-center justify-center rounded-[4px]

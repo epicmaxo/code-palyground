@@ -308,14 +308,13 @@ export default function Home() {
      * h-screen w-screen overflow-hidden flex flex-col
      * Locks everything to viewport. Zero page scroll.
      */
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#080810] text-white">
+    <div className="h-screen w-screen overflow-hidden flex flex-col relative text-white">
+      <div className="mesh-bg" />
 
       {/* ═══════════════════════════════════════════
-          HEADER — fixed h-12 (48px), flex-shrink-0
-          Holds app brand + Run/Submit actions
+          HEADER
           ═══════════════════════════════════════════ */}
-      <header className="h-12 flex-shrink-0 w-full flex flex-row items-center justify-between
-                         border-b border-white/[0.06] bg-[#0d0d16] px-3 z-50">
+      <header className="glass-nav h-14 flex-shrink-0 w-full flex flex-row items-center justify-between px-4 z-50">
 
         {/* Left: Brand + mobile toggle */}
         <div className="flex flex-row items-center gap-3">
@@ -328,9 +327,6 @@ export default function Home() {
           </button>
           {/* Brand */}
           <div className="flex flex-row items-center gap-2">
-            <div className="w-6 h-6 rounded-md bg-[#5865f2] flex items-center justify-center flex-shrink-0">
-              <Code2 size={13} strokeWidth={2.5} />
-            </div>
             <span className="font-bold text-sm text-white tracking-tight hidden sm:block">
               Code Play
             </span>
@@ -340,16 +336,16 @@ export default function Home() {
         <div className="flex flex-row items-center gap-3">
           {/* Active File Name Indicator */}
           {activePath && (
-            <div className="hidden sm:flex items-center px-3 py-1.5 rounded-md bg-white/5 border border-white/10 text-xs text-white/70">
-              <span className="opacity-50 mr-2">Editing:</span>
-              <span className="font-mono">{activePath}</span>
+            <div className="hidden sm:flex items-center text-xs text-zinc-500 font-mono">
+              <span className="opacity-50 mr-2">editing:</span>
+              <span>{activePath}</span>
             </div>
           )}
 
           <button
             onClick={handleRunCode}
             disabled={!activePath || isRunning}
-            className="btn-run h-9 px-4 shadow-[0_0_10px_rgba(78,189,92,0.1)]"
+            className="btn-run h-9 px-4"
           >
             {isRunning
               ? <Loader2 size={14} className="animate-spin" />
@@ -374,8 +370,8 @@ export default function Home() {
           ═══════════════════════════════════════════ */}
       <div className="flex-1 flex flex-row w-full overflow-hidden relative z-0">
 
-        {/* ── ACTIVITY BAR — w-14, glass-sidebar ── */}
-        <aside className="hidden md:flex w-14 flex-shrink-0 flex-col items-center py-4 gap-2 glass-sidebar z-20">
+        {/* ── ACTIVITY BAR ── */}
+        <aside className="hidden md:flex w-12 flex-shrink-0 flex-col items-center py-4 glass-sidebar z-20">
           {(
             [
               { tab: 'explorer' as const,    Icon: Code2,       label: 'Explorer' },
@@ -389,24 +385,24 @@ export default function Home() {
                 key={tab}
                 title={label}
                 onClick={() => toggleSidebar(tab)}
-                className={`relative w-10 h-10 flex items-center justify-center rounded-xl
+                className={`relative w-8 h-8 flex items-center justify-center rounded-lg mb-2
                   transition-all duration-200
-                  ${isActive ? 'text-white bg-white/10 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)]' : 'text-white/40 hover:text-white hover:bg-white/5'}`}
+                  ${isActive ? 'text-white bg-white/[0.04]' : 'text-zinc-500 hover:text-white hover:bg-white/5'}`}
               >
                 {isActive && (
-                  <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-1 h-5 rounded-r-full bg-gradient-to-b from-[#7c6af7] to-[#5865f2] shadow-[0_0_8px_#7c6af7]" />
+                  <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-1 h-4 rounded-r-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.4)]" />
                 )}
-                <Icon size={20} strokeWidth={isActive ? 2 : 1.75} />
+                <Icon size={16} strokeWidth={isActive ? 2 : 1.75} />
               </button>
             );
           })}
         </aside>
 
-        {/* ── SIDEBAR — glass-sidebar ── */}
+        {/* ── SIDEBAR ── */}
         {(isExplorerOpen || isMobileMenuOpen) && (
           <aside
             className={`
-              flex-shrink-0 flex flex-col h-full glass-sidebar border-r border-white/5 z-10
+              glass-sidebar flex-shrink-0 flex flex-col h-full z-10
               ${isMobileMenuOpen
                 ? 'absolute inset-y-0 left-0 z-40 w-80 shadow-[10px_0_30px_rgba(0,0,0,0.5)]'
                 : 'w-72'
@@ -483,7 +479,7 @@ export default function Home() {
                       onChange={e => setSearchQuery(e.target.value)}
                       className="w-full h-7 px-2.5 bg-white/5 border border-white/10 rounded
                                  text-xs text-white placeholder-white/25
-                                 outline-none focus:border-[#5865f2]/60 transition-colors"
+                                 outline-none focus:border-white/30 transition-colors"
                     />
                   </div>
                   <div className="flex-1 overflow-y-auto py-1">
@@ -541,7 +537,7 @@ export default function Home() {
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className={`text-lg font-black leading-none ${pass ? 'text-[#00ff88]' : 'text-[#ff4466]'}`}>
+                          <span className={`text-lg font-black leading-none ${pass ? 'text-white' : 'text-zinc-500'}`}>
                             {sub.score}
                           </span>
                           <span className="text-[10px] text-white/30 truncate flex-1 leading-tight">
@@ -563,13 +559,10 @@ export default function Home() {
 
         {/* ── MAIN EDITOR AREA ── */}
         <main className="flex-1 flex flex-col min-w-0 bg-transparent relative z-0">
-          
-          {/* Glass Overlay for Editor Background to blend smoothly */}
-          <div className="absolute inset-0 bg-[#0a0a0f]/80 -z-10" />
 
-          {/* Editor Header / Breadcrumbs */}
-          <div className="h-10 flex-shrink-0 flex flex-row items-center px-4 border-b border-white/[0.04] bg-black/20 backdrop-blur-md overflow-x-auto [&::-webkit-scrollbar]:hidden">
-            <div className="flex flex-row items-end h-full min-w-0">
+          {/* Editor Header / Breadcrumbs (Capsule Tab bar) */}
+          <div className="h-12 flex-shrink-0 flex flex-row items-center px-4 border-b border-white/[0.05] bg-black/20 backdrop-blur-md overflow-x-auto [&::-webkit-scrollbar]:hidden">
+            <div className="flex flex-row items-center h-full min-w-0 gap-1">
               {openFiles.map(filepath => {
                 const filename = filepath.split('/').pop() || '';
                 const isActive = activePath === filepath;
@@ -578,27 +571,22 @@ export default function Home() {
                     key={filepath}
                     onClick={() => handleSelectFile(filepath)}
                     className={`
-                      relative h-full flex flex-row items-center gap-1.5
-                      px-3 flex-shrink-0 cursor-pointer transition-colors group
-                      border-r border-white/[0.06]
+                      relative h-7 flex flex-row items-center gap-2
+                      px-3 rounded-full flex-shrink-0 cursor-pointer transition-all duration-150 group
                       ${isActive
-                        ? 'bg-[#13131f] text-white'
-                        : 'bg-transparent text-white/40 hover:text-white/70 hover:bg-white/[0.03]'
+                        ? 'bg-[#18181b] border border-white/[0.08] text-white shadow-sm'
+                        : 'bg-transparent text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.02]'
                       }
                     `}
                   >
-                    {/* Active tab top accent line */}
-                    {isActive && (
-                      <span className="absolute top-0 left-0 right-0 h-px bg-[#5865f2]" />
-                    )}
                     {getFileIcon(filename)}
-                    <span className="text-xs font-medium max-w-[120px] truncate select-none">
+                    <span className="text-xs font-medium max-w-[120px] truncate select-none leading-none">
                       {filename}
                     </span>
                     <button
                       onClick={e => handleCloseFile(e, filepath)}
-                      className={`w-4 h-4 flex items-center justify-center rounded
-                        hover:bg-white/15 text-white/30 hover:text-white transition-colors
+                      className={`w-3.5 h-3.5 flex items-center justify-center rounded-full
+                        hover:bg-white/10 text-zinc-500 hover:text-white transition-all
                         ${isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
                     >
                       <X size={10} />
@@ -610,10 +598,10 @@ export default function Home() {
           </div>
 
           {/* ── EDITOR CANVAS — flex-1 overflow-hidden ── */}
-          <div className="flex-1 overflow-hidden relative bg-[#0b0b14]">
+          <div className="flex-1 overflow-hidden relative bg-transparent">
             {activePath ? (
               /* Code editor fills this container 100% */
-              <div className="w-full h-full">
+              <div className="w-full h-full rounded-tl-xl overflow-hidden shadow-inner mt-2 ml-2 bg-[#09090b]/80 backdrop-blur-sm border-t border-l border-white/5">
                 <CodeEditor
                   code={fileContents[activePath] || ''}
                   onChange={handleCodeChange}
@@ -624,16 +612,32 @@ export default function Home() {
               </div>
             ) : (
               /* Empty state — centred, no shift */
-              <div className="w-full h-full flex flex-col items-center justify-center gap-4">
-                <div className="w-14 h-14 rounded-xl border border-white/[0.06] bg-white/[0.03]
-                                flex items-center justify-center">
-                  <Code2 size={24} strokeWidth={1.5} className="text-white/20" />
+              <div className="w-full h-full flex flex-col items-center justify-center gap-6 relative z-10">
+                <div className="w-20 h-20 rounded-2xl border border-white/10 bg-white/[0.02] backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.3)]
+                                flex items-center justify-center animate-float mb-2">
+                  <Sparkles size={32} strokeWidth={1.5} className="text-sky-400 drop-shadow-[0_0_15px_rgba(56,189,248,0.5)]" />
                 </div>
                 <div className="text-center">
-                  <p className="text-sm font-medium text-white/40 mb-1">No file open</p>
-                  <p className="text-xs text-white/20 max-w-[200px] leading-relaxed">
-                    Select a file from the explorer to start coding.
+                  <h2 className="text-2xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-sky-300 to-indigo-400 mb-2">
+                    Welcome to Your Workspace
+                  </h2>
+                  <p className="text-sm text-zinc-400 max-w-sm leading-relaxed mb-8 mx-auto">
+                    Your workspace is completely empty. Create a file or folder to start building your next great idea.
                   </p>
+                  <div className="flex flex-row justify-center gap-4">
+                    <button
+                      onClick={() => { setIsExplorerOpen(true); setActiveSidebarTab('explorer'); setCreatingNode({ path: '', type: 'file' }); }}
+                      className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-400 font-medium hover:bg-sky-500/20 hover:border-sky-500/50 hover:shadow-[0_0_20px_rgba(56,189,248,0.2)] transition-all animate-pulse-glow"
+                    >
+                      <FilePlus size={16} /> New File
+                    </button>
+                    <button
+                      onClick={() => { setIsExplorerOpen(true); setActiveSidebarTab('explorer'); setCreatingNode({ path: '', type: 'folder' }); }}
+                      className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white/5 border border-white/10 text-zinc-300 font-medium hover:bg-white/10 hover:border-white/20 hover:text-white transition-all"
+                    >
+                      <FolderPlus size={16} /> New Folder
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -642,7 +646,7 @@ export default function Home() {
           {/* ── TERMINAL — resizable, slides in below editor ── */}
           {isTerminalOpen && !showGradingPage && (
             <div
-              className="flex-shrink-0 flex flex-col border-t border-white/[0.08] bg-[#080810]/95 backdrop-blur-xl shadow-[0_-10px_30px_rgba(0,0,0,0.5)] z-20"
+              className="flex-shrink-0 flex flex-col glass-panel border-t-0 shadow-[0_-10px_40px_rgba(0,0,0,0.6)] z-20"
               style={{ height: terminalHeight }}
             >
               {/* Drag handle — grab here to resize */}
@@ -653,19 +657,19 @@ export default function Home() {
               />
               {/* Terminal titlebar — h-9 */}
               <div className="h-9 flex-shrink-0 flex flex-row items-center justify-between
-                              px-4 border-b border-white/[0.04] bg-black/20">
+                              px-4 border-b border-white/[0.04] bg-black/40">
                 <div className="flex flex-row items-center gap-2">
-                  <Terminal size={12} className="text-[#7c6af7]" />
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-white/50 select-none">
+                  <Terminal size={12} className="text-white" />
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500 select-none">
                     Terminal
                   </span>
                   {activePath && (
-                    <span className="text-[10px] px-2 py-0.5 rounded bg-white/5 border border-white/10 text-white/50 font-mono shadow-sm">
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.06] text-zinc-400 font-mono shadow-sm">
                       {detectLanguage(activePath)}
                     </span>
                   )}
                   {isRunning && (
-                    <span className="text-[10px] text-[#4ebd5c] flex items-center gap-1.5 bg-[#4ebd5c]/10 px-2 py-0.5 rounded border border-[#4ebd5c]/20">
+                    <span className="text-[10px] text-white flex items-center gap-1.5 bg-white/[0.06] px-2 py-0.5 rounded border border-white/[0.1]">
                       <Loader2 size={10} className="animate-spin" /> running
                     </span>
                   )}
@@ -676,7 +680,7 @@ export default function Home() {
                       onClick={() => { setSocketUrl(undefined); setIsRunning(false); }}
                       title="Kill process"
                       className="w-6 h-6 flex items-center justify-center rounded-md
-                                 text-white/40 hover:text-red-400 hover:bg-red-400/10 transition-colors"
+                                 text-zinc-500 hover:text-white hover:bg-white/10 transition-colors"
                     >
                       <Square size={10} />
                     </button>
@@ -684,7 +688,7 @@ export default function Home() {
                   <button
                     onClick={() => setIsTerminalOpen(false)}
                     className="w-6 h-6 flex items-center justify-center rounded-md
-                               text-white/40 hover:text-white hover:bg-white/10 transition-colors"
+                               text-zinc-500 hover:text-white hover:bg-white/5 transition-colors"
                   >
                     <X size={12} />
                   </button>
@@ -702,10 +706,10 @@ export default function Home() {
 
           {/* ══ GRADING OVERLAY — absolute over editor area ══ */}
           {showGradingPage && gradingData && (
-            <div className="absolute inset-0 bg-[#08080f] z-30 flex flex-col overflow-y-auto">
+            <div className="absolute inset-0 bg-[#0d0d0f] z-30 flex flex-col overflow-y-auto">
               {/* Grading header */}
               <div className="h-12 flex-shrink-0 flex flex-row items-center justify-between
-                              px-6 border-b border-white/[0.06] bg-[#0d0d16]">
+                              px-6 border-b border-white/[0.06] bg-[#09090b]">
                 <h1 className="text-sm font-bold text-white tracking-tight">Assessment Results</h1>
                 <button
                   onClick={() => setShowGradingPage(false)}
@@ -728,7 +732,7 @@ export default function Home() {
                         <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="8" />
                         <circle
                           cx="50" cy="50" r="44" fill="none"
-                          stroke={gradingData.score < 50 ? '#ff4466' : gradingData.score < 80 ? '#f59e0b' : '#00ff88'}
+                          stroke="#ffffff"
                           strokeWidth="8"
                           strokeLinecap="round"
                           strokeDasharray={`${(gradingData.score / 100) * 276.5} 276.5`}
@@ -744,17 +748,17 @@ export default function Home() {
                     </div>
                     {gradingData.score < 50 ? (
                       <div className="text-center w-full">
-                        <p className="text-sm font-bold text-[#ff4466] mb-4">Did Not Pass</p>
+                        <p className="text-sm font-bold text-zinc-400 mb-4">Did Not Pass</p>
                         <button
                           onClick={() => setShowGradingPage(false)}
-                          className="w-full h-9 rounded bg-[#ff4466]/10 border border-[#ff4466]/30
-                                     text-[#ff4466] text-sm font-semibold hover:bg-[#ff4466]/20 transition-colors"
+                          className="w-full h-9 rounded bg-white/5 border border-white/10
+                                     text-white text-sm font-semibold hover:bg-white/10 transition-colors"
                         >
                           Retry Challenge
                         </button>
                       </div>
                     ) : (
-                      <p className="text-sm font-bold text-[#00ff88]">Passed ✓</p>
+                      <p className="text-sm font-bold text-white">Passed ✓</p>
                     )}
                   </div>
 
@@ -769,23 +773,23 @@ export default function Home() {
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="p-5 rounded-xl border border-[#ff4466]/20 bg-[#ff4466]/[0.03]">
-                        <p className="text-[10px] font-semibold uppercase tracking-widest text-[#ff4466] mb-3">Failed Areas</p>
+                      <div className="p-5 rounded-xl border border-white/[0.08] bg-white/[0.02]">
+                        <p className="text-[10px] font-semibold uppercase tracking-widest text-zinc-400 mb-3">Failed Areas</p>
                         <ul className="flex flex-col gap-2">
                           {gradingData.failedAreas?.length ? gradingData.failedAreas.map((item, i) => (
                             <li key={i} className="flex gap-2 text-xs text-white/60 leading-relaxed">
-                              <X size={12} className="text-[#ff4466] flex-shrink-0 mt-0.5" />
+                              <X size={12} className="text-zinc-500 flex-shrink-0 mt-0.5" />
                               {item}
                             </li>
                           )) : <li className="text-xs text-white/25 italic">None detected.</li>}
                         </ul>
                       </div>
-                      <div className="p-5 rounded-xl border border-[#5865f2]/20 bg-[#5865f2]/[0.03]">
-                        <p className="text-[10px] font-semibold uppercase tracking-widest text-[#5865f2] mb-3">How to Improve</p>
+                      <div className="p-5 rounded-xl border border-white/[0.08] bg-white/[0.02]">
+                        <p className="text-[10px] font-semibold uppercase tracking-widest text-white/80 mb-3">How to Improve</p>
                         <ul className="flex flex-col gap-2">
                           {gradingData.improvementAreas?.length ? gradingData.improvementAreas.map((item, i) => (
                             <li key={i} className="flex gap-2 text-xs text-white/60 leading-relaxed">
-                              <Sparkles size={12} className="text-[#5865f2] flex-shrink-0 mt-0.5" />
+                              <ListChecks size={12} className="text-white/60 flex-shrink-0 mt-0.5" />
                               {item}
                             </li>
                           )) : <li className="text-xs text-white/25 italic">None needed.</li>}
