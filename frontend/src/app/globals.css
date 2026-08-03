@@ -1,131 +1,125 @@
 @import "tailwindcss";
 
+@plugin "tailwindcss-animate";
+@plugin "@tailwindcss/typography";
+
+/* custom variant for setting dark mode programmatically */
+@custom-variant dark (&:is(.dark, .dark *));
+
 :root {
-  --bg-app: #030305;
-  --bg-panel: rgba(15, 15, 20, 0.6);
-  --border-light: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.15);
-  --text-main: #f8fafc;
-  --text-muted: #94a3b8;
-  --accent-color: #38bdf8;
-  --accent-glow: rgba(56, 189, 248, 0.4);
+  /* Default to dark mode tokens as requested */
+  --background: hsl(240 10% 3.9%);
+  --foreground: hsl(0 0% 98%);
+  
+  --card: hsl(240 10% 3.9%);
+  --card-foreground: hsl(0 0% 98%);
+  
+  --popover: hsl(240 10% 3.9%);
+  --popover-foreground: hsl(0 0% 98%);
+  
+  --primary: hsl(0 0% 98%);
+  --primary-foreground: hsl(240 5.9% 10%);
+  
+  --secondary: hsl(240 3.7% 15.9%);
+  --secondary-foreground: hsl(0 0% 98%);
+  
+  --muted: hsl(240 3.7% 15.9%);
+  --muted-foreground: hsl(240 5% 64.9%);
+  
+  --accent: hsl(240 3.7% 15.9%);
+  --accent-foreground: hsl(0 0% 98%);
+  
+  --destructive: hsl(0 62.8% 30.6%);
+  --destructive-foreground: hsl(0 0% 98%);
+  
+  --border: hsl(240 3.7% 15.9%);
+  --input: hsl(240 3.7% 15.9%);
+  --ring: hsl(240 4.9% 83.9%);
+  
+  --sidebar-background: hsl(240 5.9% 10%);
+  --sidebar-foreground: hsl(240 4.8% 95.9%);
+  --sidebar-border: hsl(240 3.7% 15.9%);
+  
+  --radius: 0.5rem;
 }
 
-body {
-  background: radial-gradient(circle at top, #090912 0%, var(--bg-app) 100%);
-  color: var(--text-main);
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  -webkit-font-smoothing: antialiased;
+@theme {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-border: var(--border);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  
+  --animate-fade-in-up: fadeInUp 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  --animate-pulse-subtle: pulseSubtle 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  
+  @keyframes fadeInUp {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes pulseSubtle {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.7; }
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+    letter-spacing: -0.011em;
+  }
+}
+
+/* Sanctum Refinement Layer */
+.sanctum-container {
+  @apply relative flex flex-col h-full overflow-hidden;
+  background-attachment: fixed;
+}
+
+.command-bar-pill {
+  @apply rounded-full border border-zinc-800/50 bg-zinc-900/80 shadow-[0_8px_30px_rgb(0,0,0,0.04)] backdrop-blur-xl transition-all duration-300;
+}
+
+.command-bar-pill:focus-within {
+  @apply border-zinc-600/50 shadow-[0_12px_40px_rgb(0,0,0,0.08)];
+}
+
+/* Auth Background Wave Shift for Empty State */
+.auth-bg {
+  position: relative;
   overflow: hidden;
 }
-
-/* ── Mesh / Glow Background ── */
-.mesh-bg {
+.auth-bg::before {
+  content: "";
   position: absolute;
   inset: 0;
-  z-index: -1;
-  background: 
-    radial-gradient(circle at 15% 50%, rgba(99, 102, 241, 0.08), transparent 40%),
-    radial-gradient(circle at 85% 30%, rgba(56, 189, 248, 0.08), transparent 40%);
+  pointer-events: none;
+  background:
+    radial-gradient(1200px 800px at 50% 90%, color-mix(in oklab, var(--ring) 12%, transparent) 0%, transparent 60%),
+    repeating-linear-gradient(120deg,
+      color-mix(in oklab, var(--border) 16%, transparent) 0px,
+      color-mix(in oklab, var(--border) 16%, transparent) 2px,
+      transparent 2px,
+      transparent 12px
+    );
+  opacity: 0.6;
+  animation: authWaveShift 30s linear infinite;
 }
-
-/* ── Premium Glassmorphism ── */
-.glass-panel {
-  background: var(--bg-panel);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid var(--border-light);
-  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255,255,255,0.05);
-}
-
-.glass-nav {
-  background: rgba(3, 3, 5, 0.75);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border-bottom: 1px solid var(--border-light);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
-}
-
-.glass-sidebar {
-  background: rgba(10, 10, 14, 0.65);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border-right: 1px solid var(--border-light);
-}
-
-/* ── Buttons ── */
-.btn-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  font-weight: 600;
-  color: #000000;
-  background: linear-gradient(135deg, #e0f2fe 0%, #38bdf8 100%);
-  transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
-  border-radius: 0.5rem;
-  outline: none;
-  border: none;
-  cursor: pointer;
-  font-size: 0.825rem;
-  box-shadow: 0 4px 15px rgba(56, 189, 248, 0.3);
-}
-
-.btn-primary:hover {
-  background: linear-gradient(135deg, #f0f9ff 0%, #7dd3fc 100%);
-  box-shadow: 0 6px 20px rgba(56, 189, 248, 0.5);
-  transform: translateY(-1px);
-}
-
-.btn-primary:active {
-  transform: translateY(1px);
-}
-
-.btn-run {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  font-weight: 600;
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.1);
-  transition: all 0.3s ease;
-  border-radius: 0.5rem;
-  outline: none;
-  border: 1px solid rgba(56, 189, 248, 0.3);
-  cursor: pointer;
-  font-size: 0.825rem;
-}
-
-.btn-run:hover:not(:disabled) {
-  background: rgba(56, 189, 248, 0.2);
-  border-color: rgba(56, 189, 248, 0.6);
-  box-shadow: 0 0 15px rgba(56, 189, 248, 0.2);
-  transform: translateY(-1px);
-}
-
-.btn-run:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-  transform: none;
-}
-
-.btn-ghost {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  font-weight: 500;
-  color: var(--text-muted);
-  transition: all 0.2s ease;
-  border-radius: 0.375rem;
-  cursor: pointer;
-  background: transparent;
-}
-
-.btn-ghost:hover {
-  background-color: rgba(255, 255, 255, 0.08);
-  color: var(--text-main);
+@keyframes authWaveShift {
+  from { transform: translateX(0); }
+  to { transform: translateX(-160px); }
 }
 
 /* ── Custom Scrollbars ── */
@@ -137,48 +131,35 @@ body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--border);
   border-radius: 3px;
+  transition: background 0.2s ease;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: color-mix(in srgb, var(--muted-foreground), transparent 50%);
 }
 
-.no-scrollbar::-webkit-scrollbar { display: none; }
-.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-
-/* ── Terminal Resize Handle Glow ── */
-.terminal-resize-handle {
-  transition: background-color 0.2s, box-shadow 0.2s;
-}
-.terminal-resize-handle:hover,
-.terminal-resize-handle:active {
-  background-color: var(--accent-color) !important;
-  box-shadow: 0 0 12px var(--accent-glow);
-}
-
-/* ── Monaco Editor Glassmorphism Override ── */
+/* ── Monaco Editor Override ── */
 .monaco-editor, 
 .monaco-editor-background, 
 .monaco-editor .margin {
   background-color: transparent !important;
 }
 
-/* ── Animations ── */
-@keyframes float {
-  0% { transform: translateY(0px); }
-  50% { transform: translateY(-5px); }
-  100% { transform: translateY(0px); }
-}
-.animate-float {
-  animation: float 4s ease-in-out infinite;
+/* Remove old playground colors and use strict black/zinc Mentrast style */
+.btn-primary {
+  @apply inline-flex items-center justify-center gap-2 font-semibold bg-white text-black rounded-md px-4 h-9 shadow-sm hover:bg-zinc-200 transition-colors cursor-pointer;
 }
 
-@keyframes pulse-glow {
-  0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.4); }
-  70% { box-shadow: 0 0 0 10px rgba(56, 189, 248, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+.btn-run {
+  @apply inline-flex items-center justify-center gap-2 font-semibold bg-zinc-800 text-white rounded-md px-4 h-9 border border-zinc-700 hover:bg-zinc-700 transition-colors cursor-pointer;
 }
-.animate-pulse-glow {
-  animation: pulse-glow 2s infinite;
+.btn-run:disabled {
+  @apply opacity-50 cursor-not-allowed hover:bg-zinc-800 border-zinc-800;
+}
+
+/* Glass wrappers removed in favor of native Mentrast Tailwind classes */
+.terminal-resize-handle:hover,
+.terminal-resize-handle:active {
+  @apply bg-zinc-600;
 }

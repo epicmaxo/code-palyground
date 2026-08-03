@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import dynamic from 'next/dynamic';
-import { Play, Square, Bot, Sparkles, ChevronDown, Menu, X, Search, Terminal, ListChecks, Code2, FilePlus, FolderPlus, MoreHorizontal, Loader2 } from 'lucide-react';
+import { Play, Square, Bot, Sparkles, ChevronDown, Menu, X, Search, Terminal, ListChecks, Code2, FilePlus, FolderPlus, MoreHorizontal, Loader2, ClipboardList } from 'lucide-react';
 import FileExplorer, { FileNode, getFileIcon } from '@/components/FileExplorer';
 import { API_BASE, WS_BASE } from '@/lib/config';
 
@@ -20,7 +20,8 @@ export default function Home() {
   const [isTerminalOpen, setIsTerminalOpen]   = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isExplorerOpen, setIsExplorerOpen]   = useState(true);
-  const [activeSidebarTab, setActiveSidebarTab] = useState<'explorer' | 'search' | 'submissions'>('explorer');
+  const [activeSidebarTab, setActiveSidebarTab] = useState<'task' | 'explorer' | 'search' | 'submissions'>('explorer');
+  const [activeTask, setActiveTask]     = useState<any>(null);
   const [searchQuery, setSearchQuery]   = useState('');
   const [searchResults, setSearchResults] = useState<{ filepath: string; matches: { line: string; i: number }[] }[]>([]);
   const [tree, setTree]         = useState<FileNode[]>([]);
@@ -79,6 +80,21 @@ export default function Home() {
     fetch(`${API_BASE}/api/workspaces/${workspaceId}/submissions`)
       .then(r => r.json())
       .then(d => Array.isArray(d) && setSubmissionsHistory(d))
+      .catch(() => {});
+  }, [workspaceId]);
+
+  /* ── active task ── */
+  useEffect(() => {
+    if (!workspaceId) return;
+    fetch(`${API_BASE}/api/workspaces/${workspaceId}/task`)
+      .then(r => r.json())
+      .then(d => {
+        if (d && !d.error && d.id) {
+          setActiveTask(d);
+          setActiveSidebarTab('task');
+          setIsExplorerOpen(true);
+        }
+      })
       .catch(() => {});
   }, [workspaceId]);
 
@@ -254,23 +270,55 @@ export default function Home() {
     if (!workspaceId || !activePath) return;
     setIsRunning(true);
     await saveAllFiles();
-    // Reset and open terminal first
-    setSocketUrl(undefined);
+  /* ── terminal execution ── */
+  const connectTerminal = useCallback((interactive: boolean = false) => {
+    if (!workspaceId) return;
+
+    if (wsRef.current) {
+      wsRef.current.close();
+    }
+    if (termRef.current) {
+      termRef.current.clear();
+      termRef.current.reset();
+    }
+    
     setIsTerminalOpen(true);
-    setShowGradingPage(false);
-    // Small delay so terminal renders, then connect WebSocket
-    // Pass language=null to let backend auto-detect from filename + content
+    // Let the DOM render the terminal container
     setTimeout(() => {
-      const lang = detectLanguage(activePath);
+      let lang = 'python';
+      let pathParam = 'main.py';
+      if (activePath) {
+        lang = detectLanguage(activePath);
+        pathParam = activePath;
+      }
+      
       const url = `${WS_BASE}/terminal` +
         `?workspaceId=${encodeURIComponent(workspaceId)}` +
         `&language=${encodeURIComponent(lang)}` +
-        `&filename=${encodeURIComponent(activePath)}` +
-        `&t=${Date.now()}`;
-      setSocketUrl(url);
-      setIsRunning(false);
-    }, 120);
-  };
+        `&filename=${encodeURIComponent(pathParam)}` +
+        `&interactive=${interactive}`;
+        
+      wsRef.current = new WebSocket(url);
+      const ws = wsRef.current;
+
+      ws.onopen = () => {
+        setIsRunning(true);
+      };
+
+      ws.onmessage = (e) => {
+        if (termRef.current) {
+          termRef.current.write(e.data);
+        }
+      };
+
+      ws.onclose = () => {
+        setIsRunning(false);
+      };
+    }, 100);
+  }, [workspaceId, activePath]);
+
+  const runCode = useCallback(() => connectTerminal(false), [connectTerminal]);
+  const openInteractiveTerminal = useCallback(() => connectTerminal(true), [connectTerminal]);
 
   const handleSubmit = async () => {
     if (!workspaceId || !activePath) return;
@@ -312,53 +360,88 @@ export default function Home() {
       <div className="mesh-bg" />
 
       {/* ═══════════════════════════════════════════
-          HEADER
+          HEADER (MentrastChat TerminalHeader Replica)
           ═══════════════════════════════════════════ */}
-      <header className="glass-nav h-14 flex-shrink-0 w-full flex flex-row items-center justify-between px-4 z-50">
-
-        {/* Left: Brand + mobile toggle */}
-        <div className="flex flex-row items-center gap-3">
-          {/* Mobile menu button */}
+      <header className="flex-shrink-0 w-full h-14 flex items-center justify-between px-5 z-50 bg-transparent border-b-0">
+        
+        {/* ── LEFT: Logo & Mobile Toggle ────────────────────────────────── */}
+        <div className="flex items-center gap-2 flex-shrink-0">
           <button
-            className="md:hidden p-1.5 rounded text-white/50 hover:text-white hover:bg-white/5 transition-colors"
+            className="md:hidden p-1.5 rounded text-white/50 hover:text-white hover:bg-white/5 transition-colors group active:scale-95"
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
           >
             {isMobileMenuOpen ? <X size={18} /> : <Menu size={18} />}
           </button>
-          {/* Brand */}
-          <div className="flex flex-row items-center gap-2">
-            <span className="font-bold text-sm text-white tracking-tight hidden sm:block">
-              Code Play
+          
+          <div className="flex items-center gap-2">
+            <div className="w-5 h-5 rounded flex items-center justify-center bg-white text-black font-black text-[10px] tracking-tighter">
+              M
+            </div>
+            <span className="font-bold text-[13px] tracking-tight text-white hidden sm:block">
+              Mentrast <span className="opacity-40 font-normal">Playground</span>
             </span>
           </div>
         </div>
 
-        <div className="flex flex-row items-center gap-3">
-          {/* Active File Name Indicator */}
+        {/* ── CENTER: Search Pill (Command Palette Mock) ────────────────── */}
+        <div className="flex-1 hidden md:flex items-center justify-center pointer-events-none">
+          <div className="pointer-events-auto w-full max-w-xs">
+            <button
+              onClick={() => toggleSidebar('search')}
+              className="flex items-center gap-2.5 px-4 py-1.5 rounded-lg border border-white/[0.06] bg-white/[0.025] hover:bg-white/[0.04] hover:border-white/[0.1] transition-all cursor-pointer w-full group active:scale-[0.98]"
+              type="button"
+            >
+              <Search className="h-3.5 w-3.5 text-white/25 shrink-0" strokeWidth={2} />
+              <span className="text-[12px] text-white/25 flex-1 text-left">
+                Search Files…
+              </span>
+              <kbd className="hidden lg:inline text-[10px] text-white/20 border border-white/[0.08] rounded px-1.5 py-0.5 leading-none font-mono">
+                ⌘P
+              </kbd>
+            </button>
+          </div>
+        </div>
+
+        {/* ── RIGHT: Controls & Actions ────────────────────────────────── */}
+        <div className="flex items-center gap-2 flex-shrink-0">
+          
+          {/* Active File Indicator */}
           {activePath && (
-            <div className="hidden sm:flex items-center text-xs text-zinc-500 font-mono">
-              <span className="opacity-50 mr-2">editing:</span>
-              <span>{activePath}</span>
+            <div className="hidden lg:flex items-center text-[10px] text-zinc-500 font-mono tracking-wider px-2 border-r border-white/10 mr-1">
+              {activePath}
             </div>
           )}
 
-          <button
-            onClick={handleRunCode}
-            disabled={!activePath || isRunning}
-            className="btn-run h-9 px-4"
+          <button 
+            onClick={openInteractiveTerminal}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-white/[0.04] transition-colors cursor-pointer text-white/35 hover:text-white/60 group active:scale-95"
+            title="Open Interactive Terminal"
           >
-            {isRunning
-              ? <Loader2 size={14} className="animate-spin" />
-              : <Play size={14} fill="currentColor" />}
-            Run
+            <Terminal className="h-4 w-4" strokeWidth={1.5} />
+            <span className="hidden lg:inline text-[10px] font-medium tracking-wider font-mono">
+              TERMINAL
+            </span>
           </button>
+
+          <button
+            onClick={runCode}
+            disabled={isRunning || !activePath}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-white/[0.04] transition-colors cursor-pointer text-white/35 hover:text-white/60 disabled:opacity-50 group active:scale-95"
+          >
+            {isRunning ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} /> : <Play className="h-4 w-4" strokeWidth={1.5} />}
+            <span className="hidden lg:inline text-[10px] font-medium tracking-wider font-mono">
+              {isRunning ? 'RUNNING' : 'RUN'}
+            </span>
+          </button>
+
+          <div className="hidden sm:block w-px h-5 bg-white/[0.06] mx-1" />
 
           <button
             onClick={handleSubmit}
             disabled={isSubmitting || !activePath}
-            className="btn-primary h-9 px-4 ml-2"
+            className="relative flex items-center justify-center gap-2 h-7 px-3 rounded text-[11px] font-semibold tracking-wide bg-white text-black hover:bg-zinc-200 transition-all cursor-pointer group active:scale-95 shadow-[0_0_15px_rgba(255,255,255,0.1)] disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {isSubmitting ? 'Evaluating…' : 'Submit Code'}
+            {isSubmitting ? 'GRADING...' : 'SUBMIT'}
           </button>
         </div>
       </header>
@@ -371,9 +454,10 @@ export default function Home() {
       <div className="flex-1 flex flex-row w-full overflow-hidden relative z-0">
 
         {/* ── ACTIVITY BAR ── */}
-        <aside className="hidden md:flex w-12 flex-shrink-0 flex-col items-center py-4 glass-sidebar z-20">
+        <aside className="hidden md:flex w-12 flex-shrink-0 flex-col items-center py-4 bg-transparent border-r border-white/[0.04] z-20">
           {(
             [
+              { tab: 'task' as const,        Icon: ClipboardList, label: 'Task' },
               { tab: 'explorer' as const,    Icon: Code2,       label: 'Explorer' },
               { tab: 'search' as const,      Icon: Search,      label: 'Search' },
               { tab: 'submissions' as const, Icon: ListChecks,  label: 'Submissions' },
@@ -402,7 +486,7 @@ export default function Home() {
         {(isExplorerOpen || isMobileMenuOpen) && (
           <aside
             className={`
-              glass-sidebar flex-shrink-0 flex flex-col h-full z-10
+              bg-[#09090b] flex-shrink-0 flex flex-col h-full z-10 border-r border-white/[0.04]
               ${isMobileMenuOpen
                 ? 'absolute inset-y-0 left-0 z-40 w-80 shadow-[10px_0_30px_rgba(0,0,0,0.5)]'
                 : 'w-72'
@@ -410,12 +494,9 @@ export default function Home() {
             `}
           >
             {/* Sidebar header — h-10 */}
-            <div className="h-10 flex-shrink-0 flex flex-row items-center justify-between px-4
-                            border-b border-white/[0.04] bg-black/10">
-              <span className="text-[11px] font-semibold text-white/80 select-none tracking-wide">
-                {activeSidebarTab === 'explorer' ? 'Files'
-                  : activeSidebarTab === 'search' ? 'Search'
-                  : 'Submissions'}
+            <div className="h-10 flex-shrink-0 flex flex-row items-center justify-between px-4 border-b border-white/[0.02]">
+              <span className="text-[10px] font-semibold text-white/50 select-none tracking-widest uppercase">
+                {activeSidebarTab}
               </span>
               <div className="flex flex-row items-center gap-1">
                 {activeSidebarTab === 'explorer' && (
@@ -449,6 +530,34 @@ export default function Home() {
 
             {/* Sidebar body — flex-1 overflow-y-auto, independent scroll */}
             <div className="flex-1 overflow-y-auto overflow-x-hidden">
+
+              {/* TASK PANEL */}
+              {activeSidebarTab === 'task' && !isMobileMenuOpen && (
+                <div className="p-4 flex flex-col h-full overflow-y-auto text-sm text-zinc-300">
+                  {activeTask ? (
+                    <div className="flex flex-col gap-4">
+                      <div>
+                        <h2 className="text-lg font-bold text-white leading-tight mb-1">{activeTask.title}</h2>
+                        <div className="h-[1px] w-full bg-white/10 my-2" />
+                      </div>
+                      <div>
+                        <h3 className="text-[10px] uppercase tracking-widest text-zinc-500 font-bold mb-2">Description</h3>
+                        <p className="leading-relaxed text-zinc-300 whitespace-pre-wrap">{activeTask.description}</p>
+                      </div>
+                      <div className="mt-2 p-3 rounded-lg bg-zinc-900 border border-zinc-800">
+                        <h3 className="text-[10px] uppercase tracking-widest text-white font-bold mb-2">Passing Criteria</h3>
+                        <p className="leading-relaxed text-zinc-300 whitespace-pre-wrap">{activeTask.criteria}</p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex-1 flex flex-col items-center justify-center text-center opacity-50">
+                      <ClipboardList size={32} className="mb-3 text-zinc-500" />
+                      <p>No active task assigned.</p>
+                      <p className="text-xs mt-1">You can explore freely.</p>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* EXPLORER PANEL */}
               {(activeSidebarTab === 'explorer' || isMobileMenuOpen) && (
@@ -561,7 +670,7 @@ export default function Home() {
         <main className="flex-1 flex flex-col min-w-0 bg-transparent relative z-0">
 
           {/* Editor Header / Breadcrumbs (Capsule Tab bar) */}
-          <div className="h-12 flex-shrink-0 flex flex-row items-center px-4 border-b border-white/[0.05] bg-black/20 backdrop-blur-md overflow-x-auto [&::-webkit-scrollbar]:hidden">
+          <div className="h-10 flex-shrink-0 flex flex-row items-center px-4 border-b border-white/[0.02] bg-transparent overflow-x-auto [&::-webkit-scrollbar]:hidden">
             <div className="flex flex-row items-center h-full min-w-0 gap-1">
               {openFiles.map(filepath => {
                 const filename = filepath.split('/').pop() || '';
@@ -574,7 +683,7 @@ export default function Home() {
                       relative h-7 flex flex-row items-center gap-2
                       px-3 rounded-full flex-shrink-0 cursor-pointer transition-all duration-150 group
                       ${isActive
-                        ? 'bg-[#18181b] border border-white/[0.08] text-white shadow-sm'
+                        ? 'bg-white/[0.06] border border-white/[0.08] text-white shadow-sm'
                         : 'bg-transparent text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.02]'
                       }
                     `}
@@ -601,7 +710,7 @@ export default function Home() {
           <div className="flex-1 overflow-hidden relative bg-transparent">
             {activePath ? (
               /* Code editor fills this container 100% */
-              <div className="w-full h-full rounded-tl-xl overflow-hidden shadow-inner mt-2 ml-2 bg-[#09090b]/80 backdrop-blur-sm border-t border-l border-white/5">
+              <div className="w-full h-full rounded-tl-xl overflow-hidden shadow-inner mt-2 ml-2 bg-[#000000] border-t border-l border-white/[0.04]">
                 <CodeEditor
                   code={fileContents[activePath] || ''}
                   onChange={handleCodeChange}
@@ -612,13 +721,13 @@ export default function Home() {
               </div>
             ) : (
               /* Empty state — centred, no shift */
-              <div className="w-full h-full flex flex-col items-center justify-center gap-6 relative z-10">
-                <div className="w-20 h-20 rounded-2xl border border-white/10 bg-white/[0.02] backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.3)]
-                                flex items-center justify-center animate-float mb-2">
-                  <Sparkles size={32} strokeWidth={1.5} className="text-sky-400 drop-shadow-[0_0_15px_rgba(56,189,248,0.5)]" />
+              <div className="w-full h-full flex flex-col items-center justify-center gap-6 relative z-10 auth-bg">
+                <div className="w-20 h-20 rounded-2xl border border-zinc-800 bg-zinc-900/50 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.3)]
+                                flex items-center justify-center animate-pulse-subtle mb-2">
+                  <Sparkles size={32} strokeWidth={1.5} className="text-zinc-300" />
                 </div>
-                <div className="text-center">
-                  <h2 className="text-2xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-sky-300 to-indigo-400 mb-2">
+                <div className="text-center z-10">
+                  <h2 className="text-2xl font-bold text-white tracking-tight mb-2">
                     Welcome to Your Workspace
                   </h2>
                   <p className="text-sm text-zinc-400 max-w-sm leading-relaxed mb-8 mx-auto">
@@ -627,13 +736,13 @@ export default function Home() {
                   <div className="flex flex-row justify-center gap-4">
                     <button
                       onClick={() => { setIsExplorerOpen(true); setActiveSidebarTab('explorer'); setCreatingNode({ path: '', type: 'file' }); }}
-                      className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-400 font-medium hover:bg-sky-500/20 hover:border-sky-500/50 hover:shadow-[0_0_20px_rgba(56,189,248,0.2)] transition-all animate-pulse-glow"
+                      className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white text-black font-semibold hover:bg-zinc-200 transition-all shadow-sm"
                     >
                       <FilePlus size={16} /> New File
                     </button>
                     <button
                       onClick={() => { setIsExplorerOpen(true); setActiveSidebarTab('explorer'); setCreatingNode({ path: '', type: 'folder' }); }}
-                      className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white/5 border border-white/10 text-zinc-300 font-medium hover:bg-white/10 hover:border-white/20 hover:text-white transition-all"
+                      className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 font-medium hover:bg-zinc-800 hover:text-white transition-all"
                     >
                       <FolderPlus size={16} /> New Folder
                     </button>
@@ -646,18 +755,17 @@ export default function Home() {
           {/* ── TERMINAL — resizable, slides in below editor ── */}
           {isTerminalOpen && !showGradingPage && (
             <div
-              className="flex-shrink-0 flex flex-col glass-panel border-t-0 shadow-[0_-10px_40px_rgba(0,0,0,0.6)] z-20"
+              className="flex-shrink-0 flex flex-col bg-[#09090b] border-t border-white/[0.04] z-20"
               style={{ height: terminalHeight }}
             >
               {/* Drag handle — grab here to resize */}
               <div
                 onMouseDown={startTerminalDrag}
-                className="h-1.5 flex-shrink-0 cursor-row-resize bg-transparent terminal-resize-handle group"
+                className="h-1.5 -mt-0.5 flex-shrink-0 cursor-row-resize bg-transparent terminal-resize-handle group hover:bg-white/10 transition-colors"
                 title="Drag to resize terminal"
               />
               {/* Terminal titlebar — h-9 */}
-              <div className="h-9 flex-shrink-0 flex flex-row items-center justify-between
-                              px-4 border-b border-white/[0.04] bg-black/40">
+              <div className="h-9 flex-shrink-0 flex flex-row items-center justify-between px-4 border-b border-white/[0.02] bg-[#09090b]">
                 <div className="flex flex-row items-center gap-2">
                   <Terminal size={12} className="text-white" />
                   <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500 select-none">
@@ -726,13 +834,13 @@ export default function Home() {
                 <div className="flex flex-col md:flex-row gap-6 mb-6">
                   {/* Score ring card */}
                   <div className="md:w-72 flex-shrink-0 flex flex-col items-center justify-center
-                                  p-8 rounded-xl border border-white/[0.08] bg-white/[0.02]">
+                                  p-8 rounded-xl border border-zinc-800 bg-zinc-900/50">
                     <div className="relative w-36 h-36 mb-5">
                       <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
                         <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="8" />
                         <circle
                           cx="50" cy="50" r="44" fill="none"
-                          stroke="#ffffff"
+                          stroke={gradingData.score >= 50 ? "#ffffff" : "#ef4444"}
                           strokeWidth="8"
                           strokeLinecap="round"
                           strokeDasharray={`${(gradingData.score / 100) * 276.5} 276.5`}
@@ -764,7 +872,7 @@ export default function Home() {
 
                   {/* Summary + details */}
                   <div className="flex-1 flex flex-col gap-4 min-w-0">
-                    <div className="p-5 rounded-xl border border-white/[0.08] bg-white/[0.02]">
+                    <div className="p-5 rounded-xl border border-zinc-800 bg-zinc-900/50">
                       <div className="flex items-center gap-2 mb-3">
                         <Bot size={12} className="text-white/30" />
                         <span className="text-[10px] font-semibold uppercase tracking-widest text-white/30">AI Summary</span>
@@ -773,18 +881,18 @@ export default function Home() {
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="p-5 rounded-xl border border-white/[0.08] bg-white/[0.02]">
+                      <div className="p-5 rounded-xl border border-zinc-800 bg-zinc-900/50">
                         <p className="text-[10px] font-semibold uppercase tracking-widest text-zinc-400 mb-3">Failed Areas</p>
                         <ul className="flex flex-col gap-2">
                           {gradingData.failedAreas?.length ? gradingData.failedAreas.map((item, i) => (
                             <li key={i} className="flex gap-2 text-xs text-white/60 leading-relaxed">
-                              <X size={12} className="text-zinc-500 flex-shrink-0 mt-0.5" />
+                              <X size={12} className="text-red-500 flex-shrink-0 mt-0.5" />
                               {item}
                             </li>
                           )) : <li className="text-xs text-white/25 italic">None detected.</li>}
                         </ul>
                       </div>
-                      <div className="p-5 rounded-xl border border-white/[0.08] bg-white/[0.02]">
+                      <div className="p-5 rounded-xl border border-zinc-800 bg-zinc-900/50">
                         <p className="text-[10px] font-semibold uppercase tracking-widest text-white/80 mb-3">How to Improve</p>
                         <ul className="flex flex-col gap-2">
                           {gradingData.improvementAreas?.length ? gradingData.improvementAreas.map((item, i) => (

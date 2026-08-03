@@ -320,10 +320,16 @@ const LANGUAGE_CONFIG = {
  *  --ulimit nofile       Cap open file descriptors
  *  --read-only + tmpfs   (only for languages that don't need writable fs at runtime)
  */
-function buildDockerArgs({ containerName, hostWorkspaceDir, image, shellCmd, compileFirst }) {
+function buildDockerArgs({ containerName, hostWorkspaceDir, image, shellCmd, compileFirst, interactive }) {
   const args = [
     'run', '--rm', '--name', containerName,
+  ];
 
+  if (interactive) {
+    args.push('-i', '-t');
+  }
+
+  args.push(
     // ── Security ──
     '--network', 'none',
     '--cap-drop', 'ALL',
@@ -363,38 +369,45 @@ function buildDockerArgs({ containerName, hostWorkspaceDir, image, shellCmd, com
  * @param {string} [fileContent] - File content for language detection (optional)
  * @returns {{ kill(), resize(cols, rows), write(data) }}
  */
-function executeCode(workspaceDir, language, filename, ws, fileContent = '') {
+function executeCode(workspaceDir, language, filename, ws, fileContent = '', interactive = false) {
   // Resolve host path (for Docker volume mounts when running inside a container)
   const workspaceId = workspaceDir.split(/[/\\]/).pop();
   const hostDir = process.env.HOST_WORKSPACES_DIR
     ? `${process.env.HOST_WORKSPACES_DIR}/${workspaceId}`
     : workspaceDir;
 
-  // ── Auto-detect language ──────────────────────────────────────────────────
   let detectedLang = language;
   let confidence = 'provided';
+  let config;
+  let shellCmd;
 
-  if (!language || !LANGUAGE_CONFIG[language]) {
-    const detection = detectLanguage(filename, fileContent);
-    detectedLang = detection.language;
-    confidence = detection.confidence;
-    if (!language) {
-      const msg = `\x1b[36m[System] Language auto-detected: \x1b[1m${detectedLang}\x1b[0m\x1b[36m (from ${confidence})\x1b[0m\r\n`;
-      if (ws && ws.readyState === 1) ws.send(msg);
-    } else {
-      // Language was given but not in our config — use detected fallback
-      const msg = `\x1b[33m[System] Unknown language "${language}", using detected: ${detectedLang}\x1b[0m\r\n`;
-      if (ws && ws.readyState === 1) ws.send(msg);
+  if (interactive) {
+    detectedLang = 'bash';
+    config = LANGUAGE_CONFIG['bash'];
+    shellCmd = 'bash';
+  } else {
+    // ── Auto-detect language ──────────────────────────────────────────────────
+    if (!language || !LANGUAGE_CONFIG[language]) {
+      const detection = detectLanguage(filename, fileContent);
+      detectedLang = detection.language;
+      confidence = detection.confidence;
+      if (!language) {
+        const msg = `\x1b[36m[System] Language auto-detected: \x1b[1m${detectedLang}\x1b[0m\x1b[36m (from ${confidence})\x1b[0m\r\n`;
+        if (ws && ws.readyState === 1) ws.send(msg);
+      } else {
+        // Language was given but not in our config — use detected fallback
+        const msg = `\x1b[33m[System] Unknown language "${language}", using detected: ${detectedLang}\x1b[0m\r\n`;
+        if (ws && ws.readyState === 1) ws.send(msg);
+      }
     }
+
+    config = LANGUAGE_CONFIG[detectedLang] || LANGUAGE_CONFIG.python;
+    // Sanitize filename to prevent shell injection (e.g. "; rm -rf /")
+    const sanitizedFilename = filename.replace(/[^a-zA-Z0-9.\-_/]/g, '_');
+    shellCmd = config.cmd(sanitizedFilename);
   }
 
-  const config = LANGUAGE_CONFIG[detectedLang] || LANGUAGE_CONFIG.python;
   const containerName = `sandbox-${workspaceId}-${Date.now()}`;
-  
-  // Sanitize filename to prevent shell injection (e.g. "; rm -rf /")
-  // Only allow alphanumeric, dot, dash, underscore, and slash.
-  const sanitizedFilename = filename.replace(/[^a-zA-Z0-9.\-_/]/g, '_');
-  const shellCmd = config.cmd(sanitizedFilename);
 
   // ── Buffered state (needed because ensureImage is async) ──────────────────
   const state = {
@@ -406,9 +419,13 @@ function executeCode(workspaceDir, language, filename, ws, fileContent = '') {
 
   // Send initial status
   if (ws && ws.readyState === 1) {
-    ws.send(`\x1b[32m[System] Starting ${detectedLang} execution...\x1b[0m\r\n`);
-    if (config.compileFirst) {
-      ws.send(`\x1b[2m[System] Compiling...\x1b[0m\r\n`);
+    if (interactive) {
+      ws.send(`\x1b[32m[System] Interactive bash terminal started.\x1b[0m\r\n`);
+    } else {
+      ws.send(`\x1b[32m[System] Starting ${detectedLang} execution...\x1b[0m\r\n`);
+      if (config.compileFirst) {
+        ws.send(`\x1b[2m[System] Compiling...\x1b[0m\r\n`);
+      }
     }
   }
 
@@ -427,6 +444,7 @@ function executeCode(workspaceDir, language, filename, ws, fileContent = '') {
         image: config.image,
         shellCmd,
         compileFirst: config.compileFirst,
+        interactive
       });
 
       // 3. Spawn PTY (gives interactive programs a real terminal)

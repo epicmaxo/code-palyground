@@ -11,6 +11,7 @@ const { executeCode, LANGUAGE_CONFIG } = require('./docker');
 const { detectLanguage } = require('./language-detector');
 const { warmImages, isDockerAvailable } = require('./image-manager');
 const { GoogleGenAI } = require('@google/genai');
+const db = require('./db');
 
 const app = express();
 app.use(cors());
@@ -51,6 +52,7 @@ wss.on('connection', (ws, req) => {
   // language can be omitted — auto-detection will kick in
   const language = url.searchParams.get('language') || null;
   const filename  = url.searchParams.get('filename')  || 'main.py';
+  const interactive = url.searchParams.get('interactive') === 'true';
 
   // Use a unique connection key so multiple tabs don't stomp each other
   const connId = `${workspaceId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -78,7 +80,7 @@ wss.on('connection', (ws, req) => {
     }
   } catch (e) {}
 
-  const execution = executeCode(workspaceDir, language, filename, ws, fileContent);
+  const execution = executeCode(workspaceDir, language, filename, ws, fileContent, interactive);
   executions.set(connId, execution);
 
   ws.on('message', (raw) => {
@@ -130,65 +132,57 @@ app.post('/api/workspaces', (req, res) => {
   }
 });
 
-// Headless Assessment API
+// ─── Task API (SQLite Integration) ──────────────────────────────────────────
 
-app.post('/api/assessments/create', (req, res) => {
+app.post('/api/tasks', (req, res) => {
   try {
-    const { language, instructions, test_suite } = req.body;
-    const ws = createWorkspace();
+    const { workspaceId, title, description, criteria, initialFiles } = req.body;
     
-    const assessmentData = {
-      language: language || 'python',
-      instructions: instructions || '',
-      test_suite: test_suite || ''
-    };
+    // Auto-generate workspaceId if not provided
+    const finalWorkspaceId = workspaceId || `task_${Date.now()}`;
+    const id = `t_${Date.now()}`;
     
-    saveAssessment(ws.id, assessmentData);
-    
-    // Auto-generate a README.md file so the user sees the instructions in the IDE
-    if (instructions) {
-      saveFile(ws.id, 'README.md', `# Assessment Instructions\n\n${instructions}\n\n> Note: Your code will be evaluated against hidden test cases. Good luck!`);
+    // Create the workspace
+    createWorkspace(finalWorkspaceId);
+
+    // Save initial files if provided
+    if (initialFiles && Array.isArray(initialFiles)) {
+      initialFiles.forEach(file => {
+        if (file.filename && file.content !== undefined) {
+          saveFile(finalWorkspaceId, file.filename, file.content);
+        }
+      });
+    } else {
+      // Auto-generate README so user sees it in the editor
+      saveFile(finalWorkspaceId, 'README.md', `# ${title || 'Task'}\n\n${description || ''}\n\n### Requirements:\n${criteria || ''}`);
     }
-    
+
+    // Insert task into SQLite
+    const stmt = db.prepare('INSERT INTO tasks (id, workspaceId, title, description, criteria) VALUES (?, ?, ?, ?, ?)');
+    stmt.run(id, finalWorkspaceId, title || 'New Task', description || '', criteria || '');
+
     // Return the URL that the external app should iframe or redirect the user to
-    const playgroundUrl = `${req.protocol}://${req.get('host')}/?workspaceId=${ws.id}`;
+    const playgroundUrl = `${req.protocol}://${req.get('host')}/?workspaceId=${finalWorkspaceId}`;
     
     res.json({
-      workspaceId: ws.id,
+      taskId: id,
+      workspaceId: finalWorkspaceId,
       url: playgroundUrl,
-      message: 'Assessment created successfully.'
+      message: 'Task created successfully.'
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
-app.get('/api/assessments/:id', (req, res) => {
+app.get('/api/workspaces/:id/task', (req, res) => {
   try {
-    const data = getAssessment(req.params.id);
-    if (!data) return res.status(404).json({ error: 'Assessment not found' });
+    const stmt = db.prepare('SELECT * FROM tasks WHERE workspaceId = ? ORDER BY created_at DESC LIMIT 1');
+    const task = stmt.get(req.params.id);
     
-    // Do not return the test_suite to the frontend to prevent cheating
-    res.json({
-      language: data.language,
-      instructions: data.instructions
-    });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Update Assessment for existing workspace
-app.post('/api/workspaces/:id/assessment', (req, res) => {
-  try {
-    const { instructions, test_suite } = req.body;
-    const existing = getAssessment(req.params.id) || { language: 'python' };
-    saveAssessment(req.params.id, {
-      language: existing.language,
-      instructions: instructions || existing.instructions || '',
-      test_suite: test_suite || existing.test_suite || ''
-    });
-    res.json({ success: true });
+    if (!task) return res.json(null); // No active task for this workspace
+    
+    res.json(task);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -332,6 +326,20 @@ app.post('/api/submit', async (req, res) => {
       return res.status(400).json({ error: "No code found to review in workspace." });
     }
 
+    // Fetch the task requirements for this workspace
+    const stmt = db.prepare('SELECT * FROM tasks WHERE workspaceId = ? ORDER BY created_at DESC LIMIT 1');
+    const task = stmt.get(workspaceId);
+    
+    const taskContext = task ? `
+      ### TASK REQUIREMENTS:
+      Title: ${task.title}
+      Description: ${task.description}
+      Criteria: ${task.criteria}
+    ` : `
+      ### TASK REQUIREMENTS:
+      (No specific task assigned. Evaluate the code based on general software engineering best practices).
+    `;
+
     if (AI_API_KEY === 'dummy-key') {
       return res.json({
         summary: "Mock Response: Your code has been received. Please add your API_KEY in backend/.env to see real feedback.",
@@ -350,33 +358,32 @@ app.post('/api/submit', async (req, res) => {
       ${fullWorkspaceCode}
       </workspace_code>
       
-      You must deduce what the developer is attempting to build, and evaluate the code based on the following strict rubrics.
+      ${taskContext}
+      
+      You must deduce what the developer is attempting to build, and evaluate the code specifically against the TASK REQUIREMENTS provided above.
       
       ### GRADING RUBRIC (Strictly out of 100):
       1. CRITICAL FAILURES (Score < 50): 
-         - The code is empty, completely broken, has syntax errors, or makes no logical sense.
-         - The code fails to accomplish its obvious core purpose.
-         - Severe security vulnerabilities or infinite loops exist.
+         - The code completely ignores the Task Requirements or is entirely broken.
+         - Syntax errors, missing logic, or makes no logical sense.
       2. POOR/INCOMPLETE (Score 50-69):
-         - The code runs but is extremely messy, inefficient, or barely meets minimum requirements.
-         - Hardcoded values instead of dynamic logic.
-         - Terrible naming conventions and no structure.
+         - The code partially meets the requirements but is extremely messy or incomplete.
+         - Hardcoded values, terrible naming conventions, poor architecture.
       3. PASSING/GOOD (Score 70-89):
-         - The code works well and accomplishes the goal.
-         - Minor bugs or edge cases are unhandled.
-         - Code could be more DRY (Don't Repeat Yourself) or optimized.
+         - The code fulfills the Task Requirements effectively.
+         - Minor bugs, edge cases unhandled, or minor DRY violations.
       4. EXCELLENT (Score 90-100):
-         - Production-ready code. Flawless logic, perfectly handles edge cases.
-         - Clean, documented, highly optimized, and follows language best practices.
+         - Production-ready code. Flawless logic perfectly meeting the Task Requirements.
+         - Clean, documented, optimized, follows best practices.
       
       ### YOUR TASK:
-      Evaluate the code based on the rubric above. Be brutal but fair. Do not hand out 90+ scores unless the code is genuinely impressive.
+      Evaluate the code based on the rubric above. Be brutal but fair. Do not hand out 90+ scores unless the code perfectly matches all Task criteria.
       
       Format your response strictly as a JSON object with EXACTLY these fields: 
       "score": A number from 0 to 100 based on the rubric.
-      "summary": A concise, blunt paragraph summarizing what they built and your overall verdict.
-      "failedAreas": An array of specific strings detailing exactly what bugs, logic errors, or bad practices you found. (Leave empty if perfect).
-      "improvementAreas": An array of specific, actionable strings on how to improve the code architecture, performance, or edge-case handling.
+      "summary": A concise, blunt paragraph summarizing your verdict based on the task requirements.
+      "failedAreas": An array of specific strings detailing exactly what criteria failed or what bugs exist. (Leave empty if perfect).
+      "improvementAreas": An array of specific, actionable strings on how to improve the code.
     `;
 
     let aiResult;
