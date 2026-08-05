@@ -16,12 +16,12 @@ export default function Home() {
   const [isRunning, setIsRunning]       = useState(false);
   const [showGradingPage, setShowGradingPage] = useState(false);
   const [gradingData, setGradingData]   = useState<{ score: number; summary: string; failedAreas: string[]; improvementAreas: string[] } | null>(null);
-  const [submissionsHistory, setSubmissionsHistory] = useState<any[]>([]);
+  const [submissionsHistory, setSubmissionsHistory] = useState<{ id?: string; score: number; summary: string; failedAreas: string[]; improvementAreas: string[]; timestamp?: string }[]>([]);
   const [isTerminalOpen, setIsTerminalOpen]   = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isExplorerOpen, setIsExplorerOpen]   = useState(true);
   const [activeSidebarTab, setActiveSidebarTab] = useState<'task' | 'explorer' | 'search' | 'submissions'>('explorer');
-  const [activeTask, setActiveTask]     = useState<any>(null);
+  const [activeTask, setActiveTask]     = useState<{ id: string; title: string; description: string; criteria: string } | null>(null);
   const [searchQuery, setSearchQuery]   = useState('');
   const [searchResults, setSearchResults] = useState<{ filepath: string; matches: { line: string; i: number }[] }[]>([]);
   const [tree, setTree]         = useState<FileNode[]>([]);
@@ -266,10 +266,10 @@ export default function Home() {
     return MAP[ext] || 'python';
   };
 
-  const handleRunCode = async () => {
-    if (!workspaceId || !activePath) return;
-    setIsRunning(true);
-    await saveAllFiles();
+  /* ── WebSocket refs for terminal ── */
+  const wsRef = useRef<WebSocket | null>(null);
+  const termRef = useRef<{ clear: () => void; reset: () => void; write: (d: string) => void } | null>(null);
+
   /* ── terminal execution ── */
   const connectTerminal = useCallback((interactive: boolean = false) => {
     if (!workspaceId) return;
@@ -281,9 +281,8 @@ export default function Home() {
       termRef.current.clear();
       termRef.current.reset();
     }
-    
+
     setIsTerminalOpen(true);
-    // Let the DOM render the terminal container
     setTimeout(() => {
       let lang = 'python';
       let pathParam = 'main.py';
@@ -291,13 +290,13 @@ export default function Home() {
         lang = detectLanguage(activePath);
         pathParam = activePath;
       }
-      
+
       const url = `${WS_BASE}/terminal` +
         `?workspaceId=${encodeURIComponent(workspaceId)}` +
         `&language=${encodeURIComponent(lang)}` +
         `&filename=${encodeURIComponent(pathParam)}` +
         `&interactive=${interactive}`;
-        
+
       wsRef.current = new WebSocket(url);
       const ws = wsRef.current;
 
@@ -320,22 +319,40 @@ export default function Home() {
   const runCode = useCallback(() => connectTerminal(false), [connectTerminal]);
   const openInteractiveTerminal = useCallback(() => connectTerminal(true), [connectTerminal]);
 
+  const handleRunCode = async () => {
+    if (!workspaceId || !activePath) return;
+    setIsRunning(true);
+    await saveAllFiles();
+    connectTerminal(false);
+  };
+
   const handleSubmit = async () => {
     if (!workspaceId || !activePath) return;
     setIsSubmitting(true);
     await saveAllFiles();
     try {
-      const res  = await fetch(`${API_BASE}/api/submit`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+      const res = await fetch(`${API_BASE}/api/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ workspaceId, language: detectLanguage(activePath), filename: activePath }),
       });
       const data = await res.json();
-      setGradingData({ score: data.score || 0, summary: data.summary || 'No summary.', failedAreas: data.failedAreas || [], improvementAreas: data.improvementAreas || [] });
+      setGradingData({
+        score: data.score || 0,
+        summary: data.summary || 'No summary.',
+        failedAreas: data.failedAreas || [],
+        improvementAreas: data.improvementAreas || [],
+      });
       setSubmissionsHistory(p => [data, ...p]);
       setActiveSidebarTab('submissions');
       setShowGradingPage(true);
     } catch {
-      setGradingData({ score: 0, summary: 'Failed to connect to AI Grading Engine.', failedAreas: ['Connection Error'], improvementAreas: ['Start the backend server'] });
+      setGradingData({
+        score: 0,
+        summary: 'Failed to connect to AI Grading Engine.',
+        failedAreas: ['Connection Error'],
+        improvementAreas: ['Start the backend server'],
+      });
       setShowGradingPage(true);
     } finally {
       setIsSubmitting(false);

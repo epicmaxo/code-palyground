@@ -2,6 +2,8 @@ import React, { useRef, useEffect, useCallback } from 'react';
 import Editor, { useMonaco } from '@monaco-editor/react';
 import { API_BASE } from '@/lib/config';
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
 interface CodeEditorProps {
   code: string;
   onChange: (value: string | undefined) => void;
@@ -55,7 +57,6 @@ export default function CodeEditor({
 
   const handleMount = (editor: any) => {
     editorRef.current = editor;
-    // Focus the editor on mount
     editor.focus();
   };
 

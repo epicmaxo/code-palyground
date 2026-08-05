@@ -1,5 +1,7 @@
 'use client';
 
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unused-expressions, @typescript-eslint/no-unused-vars */
+
 /**
  * TerminalWindow.tsx
  *
@@ -96,12 +98,12 @@ export default function TerminalWindow({ socketUrl, onKill }: TerminalWindowProp
               rows: term.rows,
             }));
           }
-        } catch (_) {}
+        } catch { /* ignore */ }
       };
 
       setTimeout(fit, 80);
       const ro = new ResizeObserver(fit);
-      containerRef.current && ro.observe(containerRef.current);
+      if (containerRef.current) ro.observe(containerRef.current);
       window.addEventListener('resize', fit);
 
       // ── Keyboard → PTY ───────────────────────────────────────────────────
@@ -161,7 +163,7 @@ export default function TerminalWindow({ socketUrl, onKill }: TerminalWindowProp
       ws.onopen = () => {
         // Send initial terminal dimensions
         if (termRef.current && fitAddonRef.current) {
-          try { fitAddonRef.current.fit(); } catch (_) {}
+          try { fitAddonRef.current.fit(); } catch { /* ignore */ }
           ws.send(JSON.stringify({
             type: 'resize',
             cols: termRef.current.cols,

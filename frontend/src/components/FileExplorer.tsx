@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
   ChevronRight, Trash2, Edit2,
-  File as FileIcon, Terminal, Braces,
+  File as FileIcon, Terminal,
   FolderOpen, Folder, Code2,
   FilePlus, FolderPlus, FileCode, FileJson, FileText
 } from 'lucide-react';
@@ -104,6 +104,7 @@ const CreateInput = ({
   const [val, setVal] = useState('');
   const submitted = React.useRef(false);
 
+
   const handleSubmit = () => {
     if (submitted.current) return;
     submitted.current = true;
@@ -148,7 +149,7 @@ const TreeNode = ({
   node: FileNode; level: number; props: FileExplorerProps;
 }) => {
   const [isOpen, setIsOpen] = useState(true);
-  const [isHovered, setIsHovered] = useState(false);
+
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(node.name);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -159,7 +160,7 @@ const TreeNode = ({
 
   React.useEffect(() => {
     if (props.creatingNode && props.creatingNode.path.startsWith(node.path + '/') && isFolder) {
-      setIsOpen(true);
+      setTimeout(() => setIsOpen(true), 0);
     }
   }, [props.creatingNode, node.path, isFolder]);
 
@@ -232,8 +233,6 @@ const TreeNode = ({
           ${!isActive && !isDragOver ? 'hover:bg-white/[0.06] hover:text-white' : ''}
         `}
         style={{ paddingLeft: `${level * 18 + 10}px`, paddingRight: '8px' }}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
         onClick={handleNodeClick}
       >
         {/* Indent guide lines */}
