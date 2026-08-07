@@ -1,243 +1,243 @@
 'use client';
 
-/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unused-expressions, @typescript-eslint/no-unused-vars */
-
-/**
- * TerminalWindow.tsx
- *
- * Full xterm.js terminal connected to the backend PTY via WebSocket.
- *
- * Features:
- *  - Clears and reconnects cleanly every time socketUrl changes (i.e. every Run)
- *  - Shows pull/compile status in real time (streamed from backend)
- *  - Resize observer keeps terminal cols/rows in sync with container
- *  - Keyboard input goes directly to the PTY (interactive programs work)
- *  - "Kill" button terminates the running process
- *  - Shows detected language badge received from backend messages
- */
-
-import React, { useEffect, useRef, useCallback } from 'react';
-import { Square } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, RotateCcw, Square, TerminalSquare } from 'lucide-react';
 
 interface TerminalWindowProps {
   socketUrl?: string;
+  sessionLabel?: string;
+  isRunning?: boolean;
   onKill?: () => void;
+  onSessionStateChange?: (state: 'connecting' | 'open' | 'closed' | 'error') => void;
 }
 
-export default function TerminalWindow({ socketUrl, onKill }: TerminalWindowProps) {
-  const containerRef   = useRef<HTMLDivElement>(null);
-  const termRef        = useRef<any>(null);
-  const fitAddonRef    = useRef<any>(null);
-  const socketRef      = useRef<WebSocket | null>(null);
-  const initDoneRef    = useRef(false);
-  const prevUrlRef     = useRef<string | undefined>(undefined);
+export default function TerminalWindow({ socketUrl, sessionLabel, isRunning = false, onKill, onSessionStateChange }: TerminalWindowProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<any>(null);
+  const fitAddonRef = useRef<any>(null);
+  const socketRef = useRef<WebSocket | null>(null);
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
+  const cleanupFitRef = useRef<(() => void) | null>(null);
+  const [isReady, setIsReady] = useState(false);
+  const [connectionState, setConnectionState] = useState<'idle' | 'connecting' | 'open' | 'closed' | 'error'>('idle');
 
-  // ── Initialize xterm.js once (on first mount) ─────────────────────────────
+  const statusLabel = useMemo(() => {
+    if (isRunning || connectionState === 'connecting') return 'Running';
+    if (connectionState === 'open') return 'Interactive';
+    if (connectionState === 'error') return 'Error';
+    if (connectionState === 'closed') return 'Finished';
+    return 'Ready';
+  }, [connectionState, isRunning]);
+
+  const writeLine = useCallback((value: string) => {
+    termRef.current?.write(value);
+  }, []);
+
+  const disconnectSocket = useCallback((code?: number, reason?: string) => {
+    const socket = socketRef.current;
+    if (!socket) return;
+    socket.onmessage = null;
+    socket.onclose = null;
+    socket.onerror = null;
+    socket.close(code, reason);
+    socketRef.current = null;
+  }, []);
+
+  const fitTerminal = useCallback(() => {
+    if (!containerRef.current || !fitAddonRef.current || !termRef.current) return;
+    try {
+      fitAddonRef.current.fit();
+      if (socketRef.current?.readyState === WebSocket.OPEN) {
+        socketRef.current.send(JSON.stringify({
+          type: 'resize',
+          cols: termRef.current.cols,
+          rows: termRef.current.rows,
+        }));
+      }
+    } catch {}
+  }, []);
+
   useEffect(() => {
-    if (initDoneRef.current || !containerRef.current) return;
-    initDoneRef.current = true;
+    let mounted = true;
 
     Promise.all([
       import('xterm'),
       import('xterm-addon-fit'),
       import('xterm/css/xterm.css'),
     ]).then(([{ Terminal }, { FitAddon }]) => {
-      if (!containerRef.current) return;
+      if (!mounted || !containerRef.current || termRef.current) return;
 
       const term = new Terminal({
         theme: {
-          background:         '#00000000', // transparent
-          foreground:         '#e4e4e7',
-          cursor:             '#ffffff',
-          cursorAccent:       '#00000000',
-          selectionBackground:'rgba(255, 255, 255, 0.15)',
-          black:              '#09090b',
-          brightBlack:        '#27272a',
-          red:                '#71717a',
-          brightRed:          '#a1a1aa',
-          green:              '#ffffff',
-          brightGreen:        '#ffffff',
-          yellow:             '#a1a1aa',
-          brightYellow:       '#e4e4e7',
-          blue:               '#a1a1aa',
-          brightBlue:         '#e4e4e7',
-          magenta:            '#71717a',
-          brightMagenta:      '#a1a1aa',
-          cyan:               '#a1a1aa',
-          brightCyan:         '#e4e4e7',
-          white:              '#e4e4e7',
-          brightWhite:        '#ffffff',
+          background: '#0a0a0d',
+          foreground: '#e4e4e7',
+          cursor: '#f8fafc',
+          cursorAccent: '#0a0a0d',
+          selectionBackground: 'rgba(56, 189, 248, 0.24)',
+          selectionInactiveBackground: 'rgba(63, 63, 70, 0.2)',
+          black: '#09090b',
+          red: '#f87171',
+          green: '#4ade80',
+          yellow: '#facc15',
+          blue: '#60a5fa',
+          magenta: '#c084fc',
+          cyan: '#22d3ee',
+          white: '#e4e4e7',
+          brightBlack: '#52525b',
+          brightRed: '#fca5a5',
+          brightGreen: '#86efac',
+          brightYellow: '#fde68a',
+          brightBlue: '#93c5fd',
+          brightMagenta: '#d8b4fe',
+          brightCyan: '#67e8f9',
+          brightWhite: '#fafafa',
         },
-        cursorBlink:        true,
-        cursorStyle:        'bar',
-        fontFamily:         '"JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace',
-        fontSize:           13,
-        lineHeight:         1.45,
-        letterSpacing:      0.3,
-        allowTransparency:  true,
-        scrollback:         10000,
-        convertEol:         true,
+        cursorBlink: true,
+        cursorStyle: 'bar',
+        fontFamily: '"JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace',
+        fontSize: 13,
+        lineHeight: 1.5,
+        letterSpacing: 0.2,
+        scrollback: 10000,
+        convertEol: true,
+        allowTransparency: false,
       });
 
       const fitAddon = new FitAddon();
       term.loadAddon(fitAddon);
       term.open(containerRef.current);
 
-      termRef.current    = term;
+      termRef.current = term;
       fitAddonRef.current = fitAddon;
+      setIsReady(true);
 
-      // ── Fit + resize sync ────────────────────────────────────────────────
-      const fit = () => {
-        if (!containerRef.current?.clientWidth) return;
-        try {
-          fitAddon.fit();
-          if (socketRef.current?.readyState === WebSocket.OPEN) {
-            socketRef.current.send(JSON.stringify({
-              type: 'resize',
-              cols: term.cols,
-              rows: term.rows,
-            }));
-          }
-        } catch { /* ignore */ }
-      };
-
-      setTimeout(fit, 80);
-      const ro = new ResizeObserver(fit);
-      if (containerRef.current) ro.observe(containerRef.current);
-      window.addEventListener('resize', fit);
-
-      // ── Keyboard → PTY ───────────────────────────────────────────────────
-      term.onData((data) => {
+      term.onData((data: string) => {
         if (socketRef.current?.readyState === WebSocket.OPEN) {
-          // Provide immediate visual feedback for Ctrl+C
-          if (data === '\x03') {
-            term.write('^C\r\n');
-          }
           socketRef.current.send(JSON.stringify({ type: 'input', data }));
         }
       });
 
-      // Welcome message
-      term.writeln('\x1b[2m[Terminal ready — click \x1b[0m\x1b[32mRun\x1b[0m\x1b[2m to execute your code]\x1b[0m');
-
-      return () => {
-        ro.disconnect();
-        window.removeEventListener('resize', fit);
+      cleanupFitRef.current = () => {
+        resizeObserverRef.current?.disconnect();
+        resizeObserverRef.current = null;
+        window.removeEventListener('resize', fitTerminal);
       };
+
+      resizeObserverRef.current = new ResizeObserver(() => fitTerminal());
+      resizeObserverRef.current.observe(containerRef.current);
+      window.addEventListener('resize', fitTerminal);
+      setTimeout(() => fitTerminal(), 80);
+
+      term.writeln('\x1b[2m[Terminal ready — start a run or open an interactive shell]\x1b[0m');
+      term.writeln('\x1b[2m[Input stays active while the session is connected]\x1b[0m');
     });
 
-    // Cleanup on unmount
     return () => {
+      mounted = false;
+      disconnectSocket();
+      cleanupFitRef.current?.();
+      cleanupFitRef.current = null;
       termRef.current?.dispose();
-      socketRef.current?.close();
-      initDoneRef.current = false;
+      termRef.current = null;
+      fitAddonRef.current = null;
+      setIsReady(false);
     };
+  }, [disconnectSocket, fitTerminal]);
+
+  useEffect(() => {
+    if (!socketUrl || !isReady) {
+      if (!socketUrl) setConnectionState('idle');
+      return;
+    }
+
+    disconnectSocket();
+    setConnectionState('connecting');
+    onSessionStateChange?.('connecting');
+    writeLine(`\r\n\x1b[2m${'─'.repeat(48)}\x1b[0m\r\n`);
+    writeLine(`\x1b[36m[Session] ${sessionLabel || 'Terminal session'}\x1b[0m\r\n`);
+
+    const ws = new WebSocket(socketUrl);
+    socketRef.current = ws;
+
+    ws.onopen = () => {
+      setConnectionState('open');
+      onSessionStateChange?.('open');
+      fitTerminal();
+      writeLine('\x1b[32m[Connected]\x1b[0m\r\n');
+    };
+
+    ws.onmessage = (event) => {
+      writeLine(event.data);
+    };
+
+    ws.onclose = (event) => {
+      socketRef.current = null;
+      setConnectionState('closed');
+      onSessionStateChange?.('closed');
+      if (event.code !== 1000 && event.code !== 1005) {
+        writeLine(`\r\n\x1b[31m[Connection closed: ${event.code}]\x1b[0m\r\n`);
+      }
+      writeLine('\x1b[2m[Session complete — terminal stays ready for the next run or shell]\x1b[0m\r\n');
+    };
+
+    ws.onerror = () => {
+      setConnectionState('error');
+      onSessionStateChange?.('error');
+      writeLine('\r\n\x1b[31m[Terminal connection failed]\x1b[0m\r\n');
+    };
+
+    return () => {
+      disconnectSocket();
+    };
+  }, [disconnectSocket, fitTerminal, isReady, onSessionStateChange, sessionLabel, socketUrl, writeLine]);
+
+  const handleResetView = useCallback(() => {
+    termRef.current?.clear();
+    termRef.current?.writeln('\x1b[2m[Terminal cleared]\x1b[0m');
   }, []);
 
-  // ── Connect / reconnect WebSocket when socketUrl changes ──────────────────
-  useEffect(() => {
-    if (!socketUrl) return;
-
-    // Close previous socket
-    if (socketRef.current) {
-      socketRef.current.onmessage = null;
-      socketRef.current.onclose   = null;
-      socketRef.current.onerror   = null;
-      socketRef.current.close();
-      socketRef.current = null;
-    }
-
-    const term = termRef.current;
-
-    // Clear terminal and print a separator for the new run
-    if (term && prevUrlRef.current !== undefined) {
-      term.write('\r\n\x1b[2m' + '─'.repeat(Math.max(term.cols - 1, 20)) + '\x1b[0m\r\n');
-    }
-    prevUrlRef.current = socketUrl;
-
-    // Wait a tick for xterm to be initialized if this is the first run
-    const connect = () => {
-      const ws = new WebSocket(socketUrl);
-      socketRef.current = ws;
-
-      ws.onopen = () => {
-        // Send initial terminal dimensions
-        if (termRef.current && fitAddonRef.current) {
-          try { fitAddonRef.current.fit(); } catch { /* ignore */ }
-          ws.send(JSON.stringify({
-            type: 'resize',
-            cols: termRef.current.cols,
-            rows: termRef.current.rows,
-          }));
-        }
-      };
-
-      ws.onmessage = (event) => {
-        termRef.current?.write(event.data);
-      };
-
-      ws.onclose = (ev) => {
-        if (ev.code !== 1000 && ev.code !== 1005) {
-          // Abnormal close
-          termRef.current?.write('\r\n\x1b[31m[Connection lost (code ' + ev.code + ')]\x1b[0m\r\n');
-        } else {
-          termRef.current?.write('\r\n\x1b[2m[Session ended]\x1b[0m\r\n');
-        }
-      };
-
-      ws.onerror = () => {
-        termRef.current?.write(
-          '\r\n\x1b[31m[WebSocket error — is the backend running?]\x1b[0m\r\n' +
-          '\x1b[2m[Check: ' + (socketUrl.replace(/\?.*/, '').replace('ws', 'http')) + ']\x1b[0m\r\n'
-        );
-      };
-    };
-
-    // Small delay so xterm is definitely mounted
-    const t = setTimeout(connect, 50);
-
-    return () => {
-      clearTimeout(t);
-      if (socketRef.current) {
-        socketRef.current.onmessage = null;
-        socketRef.current.onclose   = null;
-        socketRef.current.onerror   = null;
-        socketRef.current.close();
-        socketRef.current = null;
-      }
-    };
-  }, [socketUrl]);
-
-  // ── Kill handler ──────────────────────────────────────────────────────────
   const handleKill = useCallback(() => {
-    socketRef.current?.close(1000, 'user-killed');
-    termRef.current?.write('\r\n\x1b[33m[Killed by user]\x1b[0m\r\n');
+    disconnectSocket(1000, 'user-killed');
+    writeLine('\r\n\x1b[33m[Session stopped by user]\x1b[0m\r\n');
+    setConnectionState('closed');
     onKill?.();
-  }, [onKill]);
+  }, [disconnectSocket, onKill, writeLine]);
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#0d0d0f]">
-      {/* xterm canvas */}
-      <div
-        ref={containerRef}
-        className="flex-1 min-h-0 overflow-hidden"
-        style={{ padding: '6px 8px' }}
-      />
-      {/* Kill button — only show when connected */}
-      {socketUrl && (
-        <div className="flex-shrink-0 h-6 flex items-center px-3 gap-2
-                        border-t border-white/[0.04] bg-[#09090b]">
+    <div className="flex h-full w-full flex-col bg-[#0b0f14]">
+      <div className="flex h-11 flex-shrink-0 items-center justify-between border-b border-white/[0.05] bg-[#111827] px-4">
+        <div className="flex items-center gap-2 text-xs text-zinc-300">
+          <TerminalSquare size={14} className="text-sky-400" />
+          <span className="font-medium text-zinc-100">Interactive Terminal</span>
+          <span className="rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] uppercase tracking-[0.18em] text-zinc-400">
+            {statusLabel}
+          </span>
+          {sessionLabel && <span className="hidden text-[11px] text-zinc-500 md:inline">{sessionLabel}</span>}
+        </div>
+        <div className="flex items-center gap-2">
           <button
-            onClick={handleKill}
-            className="flex items-center gap-1 text-[10px] text-white/25
-                       hover:text-white/60 transition-colors"
-            title="Kill process"
+            type="button"
+            onClick={handleResetView}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-white/[0.08] px-2 text-[11px] text-zinc-400 transition-colors hover:bg-white/[0.05] hover:text-white"
           >
-            <Square size={9} />
-            kill process
+            <RotateCcw size={12} />
+            Clear
+          </button>
+          <button
+            type="button"
+            onClick={handleKill}
+            disabled={!socketUrl}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-red-500/20 px-2 text-[11px] text-red-300 transition-colors hover:bg-red-500/10 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {isRunning ? <Loader2 size={12} className="animate-spin" /> : <Square size={12} />}
+            Stop
           </button>
         </div>
-      )}
+      </div>
+      <div className="flex-shrink-0 border-b border-white/[0.04] bg-[#0f172a] px-4 py-2 text-[11px] text-zinc-500">
+        Click inside the terminal to type. Interactive programs can read stdin directly from this session.
+      </div>
+      <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden px-3 py-3" />
     </div>
   );
 }

@@ -6,11 +6,10 @@ const path = require('path');
 const fs = require('fs');
 require('dotenv').config();
 
-const { createWorkspace, saveFile, readFileContent, createFolder, deleteItem, renameItem, getTree, searchFiles, saveAssessment, getAssessment, saveSubmission, getSubmissions, getAllFilesContent, WORKSPACE_DIR } = require('./workspace');
+const { createWorkspace, workspaceExists, ensureWorkspace, normalizeUserPath, saveFile, readFileContent, createFolder, deleteItem, renameItem, getTree, searchFiles, saveSubmission, getSubmissions, getAllFilesContent, WORKSPACE_DIR } = require('./workspace');
 const { executeCode, LANGUAGE_CONFIG } = require('./docker');
 const { detectLanguage } = require('./language-detector');
 const { warmImages, isDockerAvailable } = require('./image-manager');
-const { GoogleGenAI } = require('@google/genai');
 const db = require('./db');
 
 const app = express();
@@ -21,8 +20,121 @@ const server = http.createServer(app);
 const wss = new WebSocket.Server({ server, path: '/terminal' });
 
 // API configuration
-const AI_API_KEY = process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || 'dummy-key';
+const AI_API_KEY = process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || '';
 const isOpenAI = AI_API_KEY.startsWith('sk-');
+
+const TASK_STATUS = {
+  RECEIVED: 'received',
+  ACTIVE: 'active',
+  SUBMITTED: 'submitted',
+  GRADING: 'grading',
+  FAILED: 'failed',
+  COMPLETED: 'completed',
+};
+
+function sanitizeIdentifier(value, fieldName) {
+  if (!value || typeof value !== 'string') {
+    throw new Error(`${fieldName} is required`);
+  }
+
+  if (!/^[a-zA-Z0-9_-]+$/.test(value)) {
+    throw new Error(`Invalid ${fieldName}`);
+  }
+
+  return value;
+}
+
+function parseTaskPayload(body = {}) {
+  const taskPayload = body.task && typeof body.task === 'object' ? body.task : body;
+  const taskId = sanitizeIdentifier(body.taskId || `task_${Date.now()}`, 'taskId');
+  const sessionId = sanitizeIdentifier(body.sessionId || body.workspaceId || `session_${Date.now()}`, 'sessionId');
+  const userId = sanitizeIdentifier(body.userId || 'anonymous', 'userId');
+  const workspaceId = sanitizeIdentifier(body.workspaceId || sessionId, 'workspaceId');
+
+  return {
+    taskId,
+    sessionId,
+    userId,
+    workspaceId,
+    title: taskPayload.title || body.title || 'New Task',
+    description: taskPayload.description || body.description || '',
+    criteria: Array.isArray(taskPayload.requirements)
+      ? taskPayload.requirements.join('\n')
+      : taskPayload.criteria || body.criteria || '',
+    requirements: Array.isArray(taskPayload.requirements) ? taskPayload.requirements : [],
+    initialFiles: Array.isArray(body.initialFiles) ? body.initialFiles : [],
+  };
+}
+
+function getTaskByWorkspaceId(workspaceId) {
+  const stmt = db.prepare('SELECT * FROM tasks WHERE workspaceId = ? ORDER BY created_at DESC LIMIT 1');
+  return stmt.get(workspaceId);
+}
+
+function getTaskSessionBySessionId(sessionId) {
+  const stmt = db.prepare('SELECT * FROM task_sessions WHERE sessionId = ?');
+  return stmt.get(sessionId);
+}
+
+function persistTaskAndSession(taskRecord) {
+  const insertTask = db.prepare('INSERT INTO tasks (id, workspaceId, sessionId, userId, title, description, criteria, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  insertTask.run(
+    taskRecord.taskId,
+    taskRecord.workspaceId,
+    taskRecord.sessionId,
+    taskRecord.userId,
+    taskRecord.title,
+    taskRecord.description,
+    taskRecord.criteria,
+    TASK_STATUS.ACTIVE
+  );
+
+  const insertSession = db.prepare('INSERT INTO task_sessions (sessionId, taskId, userId, workspaceId, status) VALUES (?, ?, ?, ?, ?)');
+  insertSession.run(
+    taskRecord.sessionId,
+    taskRecord.taskId,
+    taskRecord.userId,
+    taskRecord.workspaceId,
+    TASK_STATUS.ACTIVE
+  );
+}
+
+function updateTaskLifecycle(taskId, sessionId, status) {
+  const updateTask = db.prepare('UPDATE tasks SET status = ? WHERE id = ?');
+  updateTask.run(status, taskId);
+
+  const updateSession = db.prepare('UPDATE task_sessions SET status = ? WHERE sessionId = ?');
+  updateSession.run(status, sessionId);
+}
+
+function buildTaskResponse(task, session) {
+  if (!task || !session) {
+    return null;
+  }
+
+  return {
+    id: task.id,
+    sessionId: session.sessionId,
+    userId: session.userId,
+    workspaceId: task.workspaceId,
+    title: task.title,
+    description: task.description,
+    criteria: task.criteria,
+    status: session.status,
+    requirements: task.criteria
+      .split(/\r?\n/)
+      .map(item => item.trim())
+      .filter(Boolean),
+  };
+}
+
+function ensureAiConfigured() {
+  if (!AI_API_KEY) {
+    const error = new Error('AI service is not configured on the server.');
+    error.statusCode = 503;
+    throw error;
+  }
+}
 
 const executions = new Map();
 
@@ -48,16 +160,16 @@ const MAX_CONCURRENT_EXECUTIONS = parseInt(process.env.MAX_CONCURRENT_EXECUTIONS
 
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
-  const workspaceId = url.searchParams.get('workspaceId') || 'codeplaygroundv1';
+  const workspaceId = url.searchParams.get('workspaceId');
   // language can be omitted — auto-detection will kick in
   const language = url.searchParams.get('language') || null;
-  const filename  = url.searchParams.get('filename')  || 'main.py';
+  const filename  = url.searchParams.get('filename');
   const interactive = url.searchParams.get('interactive') === 'true';
 
   // Use a unique connection key so multiple tabs don't stomp each other
   const connId = `${workspaceId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-  const workspaceDir = path.join(WORKSPACE_DIR, workspaceId);
+  let workspaceDir;
 
   // Rate Limiting / Max Concurrency
   if (executions.size >= MAX_CONCURRENT_EXECUTIONS) {
@@ -66,21 +178,34 @@ wss.on('connection', (ws, req) => {
     return;
   }
 
-  // Ensure workspace folder exists
-  if (!fs.existsSync(workspaceDir)) {
-    fs.mkdirSync(workspaceDir, { recursive: true });
+  try {
+    workspaceDir = ensureWorkspace(workspaceId);
+  } catch (error) {
+    ws.send(`\x1b[31m[System] ${error.message}\x1b[0m\r\n`);
+    ws.close(1008, 'Workspace Required');
+    return;
+  }
+
+  if (!interactive) {
+    try {
+      normalizeUserPath(filename || '');
+    } catch (error) {
+      ws.send(`\x1b[31m[System] ${error.message}\x1b[0m\r\n`);
+      ws.close(1008, 'Invalid File');
+      return;
+    }
   }
 
   // Read file content to improve language auto-detection accuracy
   let fileContent = '';
   try {
-    const filePath = path.join(workspaceDir, filename);
+    const filePath = interactive ? workspaceDir : path.join(workspaceDir, filename);
     if (fs.existsSync(filePath)) {
       fileContent = fs.readFileSync(filePath, 'utf8');
     }
   } catch (e) {}
 
-  const execution = executeCode(workspaceDir, language, filename, ws, fileContent, interactive);
+    const execution = executeCode(workspaceDir, language, filename || '', ws, fileContent, interactive);
   executions.set(connId, execution);
 
   ws.on('message', (raw) => {
@@ -128,7 +253,19 @@ app.post('/api/workspaces', (req, res) => {
     const ws = createWorkspace(req.body?.id);
     res.json(ws);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get('/api/workspaces/:id', (req, res) => {
+  try {
+    const exists = workspaceExists(req.params.id);
+    if (!exists) {
+      return res.status(404).json({ error: 'Workspace not found' });
+    }
+    res.json({ id: req.params.id, exists: true });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
   }
 });
 
@@ -136,37 +273,29 @@ app.post('/api/workspaces', (req, res) => {
 
 app.post('/api/tasks', (req, res) => {
   try {
-    const { workspaceId, title, description, criteria, initialFiles } = req.body;
-    
-    // Auto-generate workspaceId if not provided
-    const finalWorkspaceId = workspaceId || `task_${Date.now()}`;
-    const id = `t_${Date.now()}`;
-    
-    // Create the workspace
-    createWorkspace(finalWorkspaceId);
+    const payload = parseTaskPayload(req.body);
+    createWorkspace(payload.workspaceId);
 
-    // Save initial files if provided
-    if (initialFiles && Array.isArray(initialFiles)) {
-      initialFiles.forEach(file => {
+    if (payload.initialFiles.length > 0) {
+      payload.initialFiles.forEach(file => {
         if (file.filename && file.content !== undefined) {
-          saveFile(finalWorkspaceId, file.filename, file.content);
+          saveFile(payload.workspaceId, file.filename, file.content);
         }
       });
     } else {
-      // Auto-generate README so user sees it in the editor
-      saveFile(finalWorkspaceId, 'README.md', `# ${title || 'Task'}\n\n${description || ''}\n\n### Requirements:\n${criteria || ''}`);
+      saveFile(payload.workspaceId, 'README.md', `# ${payload.title}\n\n${payload.description}\n\n### Requirements:\n${payload.criteria}`);
     }
 
-    // Insert task into SQLite
-    const stmt = db.prepare('INSERT INTO tasks (id, workspaceId, title, description, criteria) VALUES (?, ?, ?, ?, ?)');
-    stmt.run(id, finalWorkspaceId, title || 'New Task', description || '', criteria || '');
+    persistTaskAndSession(payload);
 
-    // Return the URL that the external app should iframe or redirect the user to
-    const playgroundUrl = `${req.protocol}://${req.get('host')}/?workspaceId=${finalWorkspaceId}`;
+    const playgroundUrl = `${req.protocol}://${req.get('host')}/?workspaceId=${payload.workspaceId}&taskId=${payload.taskId}&sessionId=${payload.sessionId}&userId=${payload.userId}`;
     
     res.json({
-      taskId: id,
-      workspaceId: finalWorkspaceId,
+      taskId: payload.taskId,
+      sessionId: payload.sessionId,
+      userId: payload.userId,
+      workspaceId: payload.workspaceId,
+      status: TASK_STATUS.ACTIVE,
       url: playgroundUrl,
       message: 'Task created successfully.'
     });
@@ -177,12 +306,58 @@ app.post('/api/tasks', (req, res) => {
 
 app.get('/api/workspaces/:id/task', (req, res) => {
   try {
-    const stmt = db.prepare('SELECT * FROM tasks WHERE workspaceId = ? ORDER BY created_at DESC LIMIT 1');
-    const task = stmt.get(req.params.id);
-    
-    if (!task) return res.json(null); // No active task for this workspace
-    
-    res.json(task);
+    const task = getTaskByWorkspaceId(req.params.id);
+    const requestedSessionId = req.query.sessionId;
+    const session = requestedSessionId ? getTaskSessionBySessionId(requestedSessionId) : db.prepare('SELECT * FROM task_sessions WHERE workspaceId = ?').get(req.params.id);
+
+    if (!task || !session) {
+      return res.json({
+        mode: 'freeplay',
+        task: null,
+        message: 'No task assigned',
+        description: 'Explore the workspace and build something of your own.'
+      });
+    }
+
+    res.json({
+      mode: 'task',
+      task: buildTaskResponse(task, session)
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get('/api/task-sessions/:sessionId', (req, res) => {
+  try {
+    const sessionId = sanitizeIdentifier(req.params.sessionId, 'sessionId');
+    const userId = sanitizeIdentifier(req.query.userId || 'anonymous', 'userId');
+    const taskId = sanitizeIdentifier(req.query.taskId || '', 'taskId');
+    const session = getTaskSessionBySessionId(sessionId);
+
+    if (!session || session.userId !== userId || session.taskId !== taskId) {
+      return res.status(404).json({ valid: false, error: 'Task session not found' });
+    }
+
+    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
+    if (!task) {
+      return res.status(404).json({ valid: false, error: 'Task not found' });
+    }
+
+    res.json({
+      valid: true,
+      mode: 'task',
+      task: buildTaskResponse(task, session)
+    });
+  } catch (error) {
+    res.status(400).json({ valid: false, error: error.message });
+  }
+});
+
+app.get('/api/tasks', (req, res) => {
+  try {
+    const stmt = db.prepare('SELECT * FROM tasks ORDER BY created_at DESC');
+    res.json(stmt.all());
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -222,10 +397,11 @@ app.get('/api/workspaces/:id/search', (req, res) => {
 // GET File Content
 app.get('/api/workspaces/:id/files', (req, res) => {
   try {
+    if (!req.query.path) return res.status(400).json({ error: 'path required' });
     const content = readFileContent(req.params.id, req.query.path);
     res.json({ content });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(400).json({ error: error.message });
   }
 });
 
@@ -238,37 +414,40 @@ app.post('/api/workspaces/:id/files', (req, res) => {
     saveFile(id, filename, content);
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(400).json({ error: error.message });
   }
 });
 
 // Create Folder
 app.post('/api/workspaces/:id/folders', (req, res) => {
   try {
+    if (!req.body.path) return res.status(400).json({ error: 'path required' });
     createFolder(req.params.id, req.body.path);
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(400).json({ error: error.message });
   }
 });
 
 // Delete Item
 app.delete('/api/workspaces/:id/files', (req, res) => {
   try {
+    if (!req.body.path) return res.status(400).json({ error: 'path required' });
     deleteItem(req.params.id, req.body.path);
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(400).json({ error: error.message });
   }
 });
 
 // Rename Item
 app.put('/api/workspaces/:id/rename', (req, res) => {
   try {
+    if (!req.body.oldPath || !req.body.newPath) return res.status(400).json({ error: 'oldPath and newPath required' });
     renameItem(req.params.id, req.body.oldPath, req.body.newPath);
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(400).json({ error: error.message });
   }
 });
 
@@ -312,9 +491,29 @@ app.post('/api/execute', async (req, res) => {
 });
 
 app.post('/api/submit', async (req, res) => {
-  const { workspaceId, language, filename } = req.body;
+  const { workspaceId, language, filename, taskId, sessionId, userId } = req.body;
   
   try {
+    const task = getTaskByWorkspaceId(workspaceId);
+    const session = sessionId ? getTaskSessionBySessionId(sessionId) : null;
+
+    if (task && session) {
+      if (session.taskId !== task.id) {
+        return res.status(400).json({ error: 'Task/session mismatch.' });
+      }
+
+      if (taskId && task.id !== taskId) {
+        return res.status(400).json({ error: 'Task ID mismatch.' });
+      }
+
+      if (userId && session.userId !== userId) {
+        return res.status(403).json({ error: 'User is not authorized for this task session.' });
+      }
+
+      updateTaskLifecycle(task.id, session.sessionId, TASK_STATUS.SUBMITTED);
+      updateTaskLifecycle(task.id, session.sessionId, TASK_STATUS.GRADING);
+    }
+
     const allFiles = getAllFilesContent(workspaceId);
     let fullWorkspaceCode = "";
     
@@ -327,9 +526,8 @@ app.post('/api/submit', async (req, res) => {
     }
 
     // Fetch the task requirements for this workspace
-    const stmt = db.prepare('SELECT * FROM tasks WHERE workspaceId = ? ORDER BY created_at DESC LIMIT 1');
-    const task = stmt.get(workspaceId);
-    
+    const evaluationMode = task ? 'task' : 'freeplay';
+
     const taskContext = task ? `
       ### TASK REQUIREMENTS:
       Title: ${task.title}
@@ -340,14 +538,7 @@ app.post('/api/submit', async (req, res) => {
       (No specific task assigned. Evaluate the code based on general software engineering best practices).
     `;
 
-    if (AI_API_KEY === 'dummy-key') {
-      return res.json({
-        summary: "Mock Response: Your code has been received. Please add your API_KEY in backend/.env to see real feedback.",
-        score: 8,
-        failedAreas: [],
-        improvementAreas: []
-      });
-    }
+    ensureAiConfigured();
 
     const prompt = `
       You are an elite, brutally strict AI Code Evaluator. Your job is to evaluate a developer's entire workspace codebase.
@@ -416,12 +607,31 @@ app.post('/api/submit', async (req, res) => {
     }
     
     // Save the submission to the history log
-    const savedSubmission = saveSubmission(workspaceId, aiResult);
+    const savedSubmission = saveSubmission(workspaceId, {
+      ...aiResult,
+      mode: evaluationMode,
+      taskTitle: task?.title || null,
+      taskId: task?.id || null,
+      sessionId: session?.sessionId || null,
+      taskStatus: task && session ? ((aiResult.score || 0) >= 70 ? TASK_STATUS.COMPLETED : TASK_STATUS.FAILED) : null,
+      filename,
+      language,
+    });
+
+    if (task && session) {
+      const finalStatus = (aiResult.score || 0) >= 70 ? TASK_STATUS.COMPLETED : TASK_STATUS.FAILED;
+      updateTaskLifecycle(task.id, session.sessionId, finalStatus);
+    }
     
     res.json(savedSubmission);
   } catch (error) {
+    try {
+      if (taskId && sessionId) {
+        updateTaskLifecycle(taskId, sessionId, TASK_STATUS.FAILED);
+      }
+    } catch (lifecycleError) {}
     console.error("AI Evaluation Error:", error);
-    res.status(500).json({ error: "AI evaluation failed.", summary: "Error connecting to AI service.", score: 0 });
+    res.status(error.statusCode || 500).json({ error: "AI evaluation failed.", mode: 'system_error', summary: error.statusCode === 503 ? "AI evaluation is not configured on the server." : "Error connecting to AI service.", score: 0 });
   }
 });
 
@@ -429,9 +639,7 @@ app.post('/api/chat', async (req, res) => {
   const { workspaceId, filename, prompt, codeContent } = req.body;
   
   try {
-    if (AI_API_KEY === 'dummy-key') {
-      return res.json({ response: "Mock Response: Your chat has been received. Please add your API_KEY in backend/.env to see real responses." });
-    }
+    ensureAiConfigured();
 
     const systemPrompt = `
       You are an expert AI pair programmer.
@@ -480,7 +688,7 @@ app.post('/api/chat', async (req, res) => {
     res.json({ response: replyText });
   } catch (error) {
     console.error("AI Chat Error:", error);
-    res.status(500).json({ error: "AI chat failed.", response: "Error connecting to AI service." });
+    res.status(error.statusCode || 500).json({ error: "AI chat failed.", response: error.statusCode === 503 ? "AI chat is not configured on the server." : "Error connecting to AI service." });
   }
 });
 
@@ -491,6 +699,13 @@ app.post('/api/validate', async (req, res) => {
   // language is optional — validator auto-detects from filename extension
   let { language } = req.body;
   if (!workspaceId || !filename) return res.status(400).json({ error: 'workspaceId and filename required' });
+
+  try {
+    normalizeUserPath(filename);
+    ensureWorkspace(workspaceId);
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
 
   // Auto-detect if not provided
   if (!language) {

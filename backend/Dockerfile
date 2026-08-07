@@ -49,7 +49,7 @@ RUN mkdir -p /app/workspaces && chown -R appuser:appgroup /app/workspaces
 # This entrypoint script adjusts the docker group GID to match the host socket's
 # GID at runtime, preventing permission errors.
 COPY --chown=root:root docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && chmod +x /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 4000
 ENV PORT=4000

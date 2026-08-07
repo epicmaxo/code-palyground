@@ -39,10 +39,8 @@ services:
     environment:
       - PORT=4000
       - NODE_ENV=production
-      # AI API keys — HARDCODED AS REQUESTED
-      # NOTE: Replace 'sk-YOUR-OPENAI-KEY-HERE' with your actual key
-      - GEMINI_API_KEY=AIza-YOUR-GEMINI-KEY-HERE
-      - OPENAI_API_KEY=sk-YOUR-OPENAI-KEY-HERE
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       # Execution limits (override as needed)
       - EXEC_TIMEOUT_MS=${EXEC_TIMEOUT_MS:-300000}
       - CONTAINER_MEMORY=${CONTAINER_MEMORY:-512m}

@@ -23,6 +23,15 @@ const pty = require('node-pty');
 const { ensureImage } = require('./image-manager');
 const { detectLanguage } = require('./language-detector');
 
+function sanitizeRelativePath(filename) {
+  return String(filename || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(segment => segment.replace(/[^a-zA-Z0-9._-]/g, '_'))
+    .filter(Boolean)
+    .join('/');
+}
+
 // ─── Execution Config ─────────────────────────────────────────────────────────
 const EXEC_TIMEOUT_MS = parseInt(process.env.EXEC_TIMEOUT_MS || '300000', 10); // 5 min default
 const MEMORY_LIMIT   = process.env.CONTAINER_MEMORY  || '512m';
@@ -352,7 +361,7 @@ function buildDockerArgs({ containerName, hostWorkspaceDir, image, shellCmd, com
     // ── Image + command ──
     image,
     'sh', '-c', shellCmd,
-  ];
+  );
 
   return args;
 }
@@ -403,7 +412,7 @@ function executeCode(workspaceDir, language, filename, ws, fileContent = '', int
 
     config = LANGUAGE_CONFIG[detectedLang] || LANGUAGE_CONFIG.python;
     // Sanitize filename to prevent shell injection (e.g. "; rm -rf /")
-    const sanitizedFilename = filename.replace(/[^a-zA-Z0-9.\-_/]/g, '_');
+    const sanitizedFilename = sanitizeRelativePath(filename);
     shellCmd = config.cmd(sanitizedFilename);
   }
 

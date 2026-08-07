@@ -92,6 +92,11 @@ nginx -t && systemctl reload nginx
 echo "[VM] Nginx configured."
 
 # ── Write Environment File ────────────────────────────────────────────────────
+if [ -z "${OPENAI_API_KEY:-}" ] && [ -z "${GEMINI_API_KEY:-}" ]; then
+    echo "[VM] ERROR: Set OPENAI_API_KEY or GEMINI_API_KEY in the VM shell environment before running setup."
+    exit 1
+fi
+
 echo "[VM] Writing .env file..."
 cat > "${APP_DIR}/.env" << ENV_FILE
 GEMINI_API_KEY=${GEMINI_API_KEY:-}

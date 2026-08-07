@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Azure deployment for AI Coding Playground (Windows / PowerShell version)
 
@@ -62,6 +62,12 @@ if (-not (Get-Command "az" -ErrorAction SilentlyContinue)) {
 if (-not (Get-Command "ssh" -ErrorAction SilentlyContinue)) {
     Write-Err "SSH not found. Enable OpenSSH in Windows Features or install Git for Windows."
 }
+if (-not (Get-Command "scp" -ErrorAction SilentlyContinue)) {
+    Write-Err "SCP not found. Enable OpenSSH in Windows Features or install Git for Windows."
+}
+if (-not (Get-Command "Compress-Archive" -ErrorAction SilentlyContinue)) {
+    Write-Err "Compress-Archive is not available in this PowerShell session."
+}
 
 try { az account show 2>&1 | Out-Null } catch { Write-Err "Not logged in to Azure. Run: az login" }
 
@@ -72,6 +78,45 @@ if (-not $GeminiApiKey -and -not $OpenAiApiKey) {
 Write-Info "Deploying to: $ResourceGroup / $VmName in $Location"
 
 $AppDir = "/home/$AdminUser/app"
+$DeployTempDir = Join-Path $env:TEMP "codeplay-deploy"
+$DeployArchive = Join-Path $env:TEMP "codeplay-deploy.zip"
+$RejectedPatterns = @(
+    'node_modules', '.git', '.next', 'dist', 'build', '.cache', '__pycache__', '.venv', 'venv', '.env', '.env.local', '.env.production', '.env.development'
+)
+
+function Remove-PathIfExists {
+    param([string]$PathValue)
+    if (Test-Path $PathValue) {
+        Remove-Item -Path $PathValue -Recurse -Force
+    }
+}
+
+function Copy-DeploymentItem {
+    param(
+        [string]$Source,
+        [string]$Destination
+    )
+
+    if (-not (Test-Path $Source)) {
+        return
+    }
+
+    Copy-Item -Path $Source -Destination $Destination -Recurse -Force
+}
+
+function Assert-NoForbiddenPaths {
+    param([string]$RootPath)
+
+    $items = Get-ChildItem -Path $RootPath -Recurse -Force | Select-Object -ExpandProperty FullName
+    foreach ($itemPath in $items) {
+        $relative = $itemPath.Substring($RootPath.Length).TrimStart('\')
+        foreach ($pattern in $RejectedPatterns) {
+            if ($relative -match "(^|\\)$([regex]::Escape($pattern))(\\|$)" -or $relative -like "*.log" -or $relative -like ".env*") {
+                Write-Err "Deployment package rejected: contains forbidden path '$relative'."
+            }
+        }
+    }
+}
 
 # ─── Step 1: Resource Group ───────────────────────────────────────────────────
 Write-Info "Step 1/7: Using existing resource group: $ResourceGroup"
@@ -124,154 +169,53 @@ for ($i = 0; $i -lt $maxRetries; $i++) {
 Write-Host ""
 Write-Success "SSH ready."
 
-# ─── Step 6: Copy Files ───────────────────────────────────────────────────────
-Write-Info "Step 6/7: Copying application files..."
+# ─── Step 6: Package + Copy Files ─────────────────────────────────────────────
+Write-Info "Step 6/7: Building clean deployment package..."
 $LocalPath = (Get-Location).Path
+Remove-PathIfExists $DeployTempDir
+Remove-PathIfExists $DeployArchive
+New-Item -ItemType Directory -Path $DeployTempDir | Out-Null
 
-# Create remote directory
-ssh @SshOpts "${AdminUser}@${VmIp}" "mkdir -p $AppDir"
+Copy-DeploymentItem (Join-Path $LocalPath 'backend') $DeployTempDir
+Copy-DeploymentItem (Join-Path $LocalPath 'frontend') $DeployTempDir
 
-$tarAvail = Get-Command "tar" -ErrorAction SilentlyContinue
-$rsyncAvail = Get-Command "rsync" -ErrorAction SilentlyContinue
+$rootFiles = @(
+    '.dockerignore',
+    '.gitignore',
+    'docker-compose.yml',
+    'package.json',
+    'server-setup.sh'
+)
 
-if ($rsyncAvail) {
-    rsync -az --progress `
-        --exclude="node_modules" `
-        --exclude=".next" `
-        --exclude=".git" `
-        --exclude="*.log" `
-        -e "ssh $($SshOpts -join ' ')" `
-        "$LocalPath/" `
-        "${AdminUser}@${VmIp}:$AppDir/"
-} elseif ($tarAvail) {
-    Write-Info "Packaging and streaming code via tar..."
-    tar --exclude="node_modules" --exclude=".next" --exclude=".git" --exclude="*.log" -czf - -C "$LocalPath" . | ssh @SshOpts "${AdminUser}@${VmIp}" "tar -xzf - -C $AppDir"
-} else {
-    Write-Warn "rsync and tar not found, using SCP."
-    $items = Get-ChildItem -Path $LocalPath -Exclude @("node_modules", ".next", ".git", "*.log")
-    foreach ($item in $items) {
-        scp @SshOpts -r $item.FullName "${AdminUser}@${VmIp}:$AppDir/"
-    }
+foreach ($file in $rootFiles) {
+    Copy-DeploymentItem (Join-Path $LocalPath $file) $DeployTempDir
 }
-Write-Success "Files copied."
+
+Assert-NoForbiddenPaths $DeployTempDir
+
+Compress-Archive -Path (Join-Path $DeployTempDir '*') -DestinationPath $DeployArchive -Force
+
+Write-Info "Uploading deployment archive..."
+ssh @SshOpts "${AdminUser}@${VmIp}" "mkdir -p $AppDir && rm -rf $AppDir/frontend $AppDir/backend $AppDir/demo-scripts /tmp/codeplay-deploy && mkdir -p /tmp/codeplay-deploy"
+scp @SshOpts $DeployArchive "${AdminUser}@${VmIp}:/tmp/codeplay-deploy.zip"
+if ($LASTEXITCODE -ne 0) {
+    Write-Err "Failed to upload deployment archive."
+}
+
+ssh @SshOpts "${AdminUser}@${VmIp}" "rm -rf /tmp/codeplay-deploy && mkdir -p /tmp/codeplay-deploy && unzip -oq /tmp/codeplay-deploy.zip -d /tmp/codeplay-deploy && cp -r /tmp/codeplay-deploy/* $AppDir/"
+if ($LASTEXITCODE -ne 0) {
+    Write-Err "Failed to extract deployment archive on VM."
+}
+
+Write-Success "Deployment package uploaded and extracted."
 
 # ─── Step 7: Remote Setup ─────────────────────────────────────────────────────
 Write-Info "Step 7/7: Running VM setup script..."
 
-# Build the remote setup script as a here-string and pipe it via SSH
-$setupScript = @"
-#!/bin/bash
-set -euo pipefail
-
-ADMIN_USER="$AdminUser"
-APP_DIR="$AppDir"
-GEMINI_API_KEY="$GeminiApiKey"
-OPENAI_API_KEY="$OpenAiApiKey"
-VM_IP="$VmIp"
-
-echo "[VM] Starting setup..."
-
-# Install Docker CE
-if ! command -v docker &>/dev/null; then
-    echo "[VM] Installing Docker..."
-    curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
-    sh /tmp/get-docker.sh > /tmp/docker-install.log 2>&1
-    usermod -aG docker "`$ADMIN_USER"
-    systemctl enable docker && systemctl start docker
-    echo "[VM] Docker installed."
-else
-    echo "[VM] Docker already installed."
-fi
-
-# Install Docker Compose plugin
-if ! docker compose version &>/dev/null 2>&1; then
-    echo "[VM] Installing Docker Compose..."
-    DDIR=`$HOME/.docker/cli-plugins
-    mkdir -p `$DDIR
-    curl -SL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64" \
-        -o "`$DDIR/docker-compose"
-    chmod +x "`$DDIR/docker-compose"
-fi
-
-# Install Nginx
-if ! command -v nginx &>/dev/null; then
-    apt-get update -qq && apt-get install -y -qq nginx
-fi
-
-# Configure Nginx
-cat > /etc/nginx/sites-available/playground << 'NGINXEOF'
-server {
-    listen 80;
-    server_name _;
-
-    location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Host `$host;
-        proxy_set_header X-Real-IP `$remote_addr;
-        proxy_read_timeout 60s;
-    }
-
-    location /api/ {
-        proxy_pass http://127.0.0.1:4000;
-        proxy_http_version 1.1;
-        proxy_set_header Host `$host;
-        proxy_set_header X-Real-IP `$remote_addr;
-        proxy_read_timeout 120s;
-    }
-
-    location /terminal {
-        proxy_pass http://127.0.0.1:4000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade `$http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host `$host;
-        proxy_read_timeout 3600s;
-    }
+ssh @SshOpts "${AdminUser}@${VmIp}" "export GEMINI_API_KEY='$GeminiApiKey' OPENAI_API_KEY='$OpenAiApiKey' && cd $AppDir && sudo -E bash server-setup.sh"
+if ($LASTEXITCODE -ne 0) {
+    Write-Err "Remote VM setup failed."
 }
-NGINXEOF
-
-ln -sf /etc/nginx/sites-available/playground /etc/nginx/sites-enabled/playground
-rm -f /etc/nginx/sites-enabled/default
-nginx -t && systemctl reload nginx
-
-# Write env file
-cat > "`$APP_DIR/.env" << ENVEOF
-GEMINI_API_KEY=`${GEMINI_API_KEY}
-OPENAI_API_KEY=`${OPENAI_API_KEY}
-BACKEND_URL=http://`${VM_IP}:4000
-HOST_WORKSPACES_DIR=`${APP_DIR}/backend/workspaces
-EXEC_TIMEOUT_MS=300000
-CONTAINER_MEMORY=512m
-CONTAINER_CPUS=1.0
-CONTAINER_PIDS=100
-ENVEOF
-cp "`$APP_DIR/.env" "`$APP_DIR/backend/.env"
-
-# Workspaces directory
-mkdir -p "`$APP_DIR/backend/workspaces"
-chmod 777 "`$APP_DIR/backend/workspaces"
-
-cd "`$APP_DIR"
-set -a; [ -f .env ] && source .env; set +a
-
-# Pull/build images
-docker compose pull --ignore-pull-failures 2>/dev/null || true
-docker compose build --no-cache
-docker compose up -d --force-recreate
-
-# Pre-pull language images in background
-nohup bash -c '
-    for img in python:3.11-slim node:20-slim gcc:12 eclipse-temurin:21-jdk-alpine golang:1.22-alpine php:8.2-cli-alpine ruby:3.2-slim rust:1.76-slim mcr.microsoft.com/dotnet/sdk:8.0-alpine; do
-        docker pull `$img 2>&1 || true
-    done
-    echo "Pre-pull complete."
-' > /tmp/prepull.log 2>&1 &
-
-echo "[VM] Setup complete! App at: http://`${VM_IP}"
-"@
-
-$setupScript | ssh @SshOpts "${AdminUser}@${VmIp}" "sudo bash -s"
 
 # ─── Done ─────────────────────────────────────────────────────────────────────
 Write-Host ""

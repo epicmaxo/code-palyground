@@ -21,6 +21,9 @@ backend/workspaces/
 .DS_Store
 Thumbs.db
 
+# Deployment artifacts
+deploy.zip
+
 # Logs
 *.log
 npm-debug.log*

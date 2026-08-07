@@ -9,19 +9,100 @@ import { API_BASE, WS_BASE } from '@/lib/config';
 const CodeEditor = dynamic(() => import('@/components/CodeEditor'), { ssr: false, loading: () => <div className="flex-1 flex items-center justify-center text-white/20 text-xs">Loading Editor...</div> });
 const TerminalWindow = dynamic(() => import('@/components/TerminalWindow'), { ssr: false, loading: () => <div className="flex-1 flex items-center justify-center text-white/20 text-xs">Loading Terminal...</div> });
 
+const ACTIVE_TASK_STORAGE_KEY = 'codeplay.activeTaskSession';
+
+type PersistedTaskSession = {
+  taskId: string;
+  userId: string;
+  sessionId: string;
+  workspaceId: string;
+};
+
+type ActiveTaskState = {
+  id: string;
+  sessionId: string;
+  userId: string;
+  workspaceId: string;
+  title: string;
+  description: string;
+  criteria: string;
+  requirements?: string[];
+  status?: string;
+};
+
+function readPersistedTaskSession(): PersistedTaskSession | null {
+  if (typeof window === 'undefined') return null;
+
+  const raw = window.localStorage.getItem(ACTIVE_TASK_STORAGE_KEY);
+  if (!raw) return null;
+
+  try {
+    return JSON.parse(raw) as PersistedTaskSession;
+  } catch {
+    window.localStorage.removeItem(ACTIVE_TASK_STORAGE_KEY);
+    return null;
+  }
+}
+
+function writePersistedTaskSession(session: PersistedTaskSession) {
+  if (typeof window === 'undefined') return;
+  window.localStorage.setItem(ACTIVE_TASK_STORAGE_KEY, JSON.stringify(session));
+}
+
+function clearPersistedTaskSession() {
+  if (typeof window === 'undefined') return;
+  window.localStorage.removeItem(ACTIVE_TASK_STORAGE_KEY);
+}
+
+function createAnonymousUserId() {
+  if (typeof window !== 'undefined' && typeof window.crypto?.randomUUID === 'function') {
+    return `anon_${window.crypto.randomUUID().replace(/-/g, '')}`;
+  }
+
+  return `anon_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function Home() {
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const [taskSession, setTaskSession] = useState<PersistedTaskSession | null>(null);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [socketUrl, setSocketUrl]     = useState<string | undefined>(undefined);
+  const [terminalSessionLabel, setTerminalSessionLabel] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRunning, setIsRunning]       = useState(false);
+  const [runMode, setRunMode] = useState<'idle' | 'running' | 'interactive'>('idle');
   const [showGradingPage, setShowGradingPage] = useState(false);
-  const [gradingData, setGradingData]   = useState<{ score: number; summary: string; failedAreas: string[]; improvementAreas: string[] } | null>(null);
+  const [gradingData, setGradingData]   = useState<{ score: number; summary: string; failedAreas: string[]; improvementAreas: string[]; mode?: string; taskTitle?: string | null } | null>(null);
+  const [submissionState, setSubmissionState] = useState<'idle' | 'submitting' | 'grading' | 'passed' | 'failed'>('idle');
+  const [workspaceActionError, setWorkspaceActionError] = useState<string | null>(null);
+  const [executionError, setExecutionError] = useState<string | null>(null);
+
+  const openCreateAtSelection = (type: 'file' | 'folder') => {
+    const basePath = selectedPath || '';
+    const selectedNode = findNodeByPath(tree, basePath);
+    const createPath = selectedNode?.type === 'folder'
+      ? selectedNode.path
+      : selectedNode?.path
+        ? selectedNode.path.substring(0, selectedNode.path.lastIndexOf('/'))
+        : '';
+
+    setIsExplorerOpen(true);
+    setActiveSidebarTab('explorer');
+    setWorkspaceActionError(null);
+    setCreatingNode({ path: createPath || '', type });
+  };
   const [submissionsHistory, setSubmissionsHistory] = useState<{ id?: string; score: number; summary: string; failedAreas: string[]; improvementAreas: string[]; timestamp?: string }[]>([]);
   const [isTerminalOpen, setIsTerminalOpen]   = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isExplorerOpen, setIsExplorerOpen]   = useState(true);
   const [activeSidebarTab, setActiveSidebarTab] = useState<'task' | 'explorer' | 'search' | 'submissions'>('explorer');
-  const [activeTask, setActiveTask]     = useState<{ id: string; title: string; description: string; criteria: string } | null>(null);
+  const [taskMode, setTaskMode] = useState<'task' | 'freeplay'>('freeplay');
+  const [taskPanelCopy, setTaskPanelCopy] = useState({
+    message: 'No task assigned',
+    description: 'Explore the workspace and build something of your own.',
+  });
+  const [activeTask, setActiveTask]     = useState<ActiveTaskState | null>(null);
   const [searchQuery, setSearchQuery]   = useState('');
   const [searchResults, setSearchResults] = useState<{ filepath: string; matches: { line: string; i: number }[] }[]>([]);
   const [tree, setTree]         = useState<FileNode[]>([]);
@@ -30,6 +111,47 @@ export default function Home() {
   const [fileContents, setFileContents] = useState<Record<string, string>>({});
   const [selectedPath, setSelectedPath] = useState<string>('');
   const [creatingNode, setCreatingNode] = useState<{ path: string; type: 'file' | 'folder' } | null>(null);
+
+  const applyTaskMode = useCallback((task: ActiveTaskState | null, fallback?: { message?: string; description?: string }) => {
+    if (task?.id) {
+      setTaskMode('task');
+      setActiveTask(task);
+      setActiveSidebarTab('task');
+      setIsExplorerOpen(true);
+      return;
+    }
+
+    setTaskMode('freeplay');
+    setActiveTask(null);
+    setTaskPanelCopy({
+      message: fallback?.message || 'No task assigned',
+      description: fallback?.description || 'Explore the workspace and build something of your own.',
+    });
+  }, []);
+
+  const persistTaskState = useCallback((task: ActiveTaskState | null) => {
+    if (!task?.id || !task.sessionId || !task.userId || !task.workspaceId) {
+      setTaskSession(null);
+      clearPersistedTaskSession();
+      return;
+    }
+
+    const next = {
+      taskId: task.id,
+      userId: task.userId,
+      sessionId: task.sessionId,
+      workspaceId: task.workspaceId,
+    };
+
+    setTaskSession(next);
+    writePersistedTaskSession(next);
+  }, []);
+
+  const clearTaskState = useCallback(() => {
+    setTaskSession(null);
+    setActiveTask(null);
+    clearPersistedTaskSession();
+  }, []);
 
   // Terminal resize state
   const [terminalHeight, setTerminalHeight] = useState(280);
@@ -86,17 +208,34 @@ export default function Home() {
   /* ── active task ── */
   useEffect(() => {
     if (!workspaceId) return;
-    fetch(`${API_BASE}/api/workspaces/${workspaceId}/task`)
+    const params = new URLSearchParams();
+    if (taskSession?.sessionId) {
+      params.set('sessionId', taskSession.sessionId);
+    }
+
+    fetch(`${API_BASE}/api/workspaces/${workspaceId}/task${params.toString() ? `?${params.toString()}` : ''}`)
       .then(r => r.json())
       .then(d => {
-        if (d && !d.error && d.id) {
-          setActiveTask(d);
-          setActiveSidebarTab('task');
-          setIsExplorerOpen(true);
+        if (d?.mode === 'task' && d.task?.id) {
+          const restoredTask = d.task as ActiveTaskState;
+          applyTaskMode(restoredTask);
+          persistTaskState(restoredTask);
+
+          if (restoredTask.status === 'completed') {
+            clearTaskState();
+          }
+
+          return;
         }
+
+        clearTaskState();
+        applyTaskMode(null, {
+          message: d?.message || 'No task assigned',
+          description: d?.description || 'Explore the workspace and build something of your own.',
+        });
       })
       .catch(() => {});
-  }, [workspaceId]);
+  }, [workspaceId, taskSession?.sessionId, applyTaskMode, persistTaskState, clearTaskState]);
 
   useEffect(() => { if (activePath) setSelectedPath(activePath); }, [activePath]);
 
@@ -111,29 +250,99 @@ export default function Home() {
 
   useEffect(() => {
     (async () => {
-      // 1. Get the User ID / Workspace ID from the URL (e.g., ?workspaceId=student_123)
+      setWorkspaceReady(false);
+      setWorkspaceError(null);
       const urlParams = new URLSearchParams(window.location.search);
-      const targetWorkspaceId = urlParams.get('workspaceId') || 'codeplaygroundv1';
+      const requestedWorkspaceId = urlParams.get('workspaceId');
+      const requestedTaskId = urlParams.get('taskId');
+      const requestedSessionId = urlParams.get('sessionId');
+      const requestedUserId = urlParams.get('userId');
+      const persistedSession = readPersistedTaskSession();
 
-      // 2. Try to load existing workspace
-      const ok = await refreshTree(targetWorkspaceId);
-      if (ok) { 
-        setWorkspaceId(targetWorkspaceId); 
-        return; 
-      }
-      
-      // 3. If it doesn't exist, create it on the backend
       try {
-        await fetch(`${API_BASE}/api/workspaces`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: targetWorkspaceId }),
-        });
+        let targetWorkspaceId = requestedWorkspaceId;
+        let resolvedTaskSession: PersistedTaskSession | null = null;
+
+        if (requestedTaskId && requestedSessionId) {
+          resolvedTaskSession = {
+            taskId: requestedTaskId,
+            sessionId: requestedSessionId,
+            userId: requestedUserId || createAnonymousUserId(),
+            workspaceId: requestedWorkspaceId || requestedSessionId,
+          };
+        } else if (persistedSession) {
+          resolvedTaskSession = persistedSession;
+          targetWorkspaceId = persistedSession.workspaceId;
+        }
+
+        if (resolvedTaskSession) {
+          const validationParams = new URLSearchParams({
+            taskId: resolvedTaskSession.taskId,
+            userId: resolvedTaskSession.userId,
+          });
+          const validation = await fetch(`${API_BASE}/api/task-sessions/${resolvedTaskSession.sessionId}?${validationParams.toString()}`);
+
+          if (!validation.ok) {
+            clearTaskState();
+            resolvedTaskSession = null;
+            if (!requestedWorkspaceId) {
+              targetWorkspaceId = null;
+            }
+          } else {
+            const validationData = await validation.json();
+            if (validationData?.task?.status === 'completed') {
+              clearTaskState();
+              resolvedTaskSession = null;
+              if (!requestedWorkspaceId) {
+                targetWorkspaceId = null;
+              }
+            } else {
+              setTaskSession(resolvedTaskSession);
+              writePersistedTaskSession(resolvedTaskSession);
+              targetWorkspaceId = validationData?.task?.workspaceId || targetWorkspaceId;
+            }
+          }
+        }
+
+        if (targetWorkspaceId) {
+          const existing = await fetch(`${API_BASE}/api/workspaces/${targetWorkspaceId}`);
+          if (!existing.ok) {
+            throw new Error('Workspace not found');
+          }
+        } else {
+          const created = await fetch(`${API_BASE}/api/workspaces`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+          });
+
+          if (!created.ok) {
+            throw new Error('Failed to create workspace');
+          }
+
+          const createdWorkspace = await created.json();
+          targetWorkspaceId = createdWorkspace.id;
+
+          const nextUrl = new URL(window.location.href);
+          nextUrl.searchParams.set('workspaceId', targetWorkspaceId);
+          window.history.replaceState({}, '', nextUrl.toString());
+        }
+
+        if (!targetWorkspaceId) {
+          throw new Error('Workspace not available');
+        }
+
         setWorkspaceId(targetWorkspaceId);
-        refreshTree(targetWorkspaceId);
-      } catch (e) { console.error('workspace init failed', e); }
+        if (resolvedTaskSession) {
+          setTaskSession(resolvedTaskSession);
+        }
+        await refreshTree(targetWorkspaceId);
+        setWorkspaceReady(true);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : 'Workspace initialization failed';
+        setWorkspaceError(message);
+      }
     })();
-  }, [refreshTree]);
+  }, [refreshTree, clearTaskState]);
 
   /* ── file handlers ── */
   const handleSelectFile = async (path: string) => {
@@ -159,10 +368,16 @@ export default function Home() {
   const handleCreateFile = async (parentPath: string, name: string) => {
     if (!workspaceId) return;
     const fullPath = parentPath ? `${parentPath}/${name}` : name;
-    await fetch(`${API_BASE}/api/workspaces/${workspaceId}/files`, {
+    const res = await fetch(`${API_BASE}/api/workspaces/${workspaceId}/files`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ filename: fullPath, content: '' }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setWorkspaceActionError(data.error || 'Unable to create file.');
+      return;
+    }
+    setWorkspaceActionError(null);
     setFileContents(p => ({ ...p, [fullPath]: '' }));
     setActivePath(fullPath);
     if (!openFiles.includes(fullPath)) setOpenFiles(p => [...p, fullPath]);
@@ -172,19 +387,31 @@ export default function Home() {
   const handleCreateFolder = async (parentPath: string, name: string) => {
     if (!workspaceId) return;
     const fullPath = parentPath ? `${parentPath}/${name}` : name;
-    await fetch(`${API_BASE}/api/workspaces/${workspaceId}/folders`, {
+    const res = await fetch(`${API_BASE}/api/workspaces/${workspaceId}/folders`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: fullPath }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setWorkspaceActionError(data.error || 'Unable to create folder.');
+      return;
+    }
+    setWorkspaceActionError(null);
     refreshTree(workspaceId);
   };
 
   const handleDelete = async (path: string) => {
     if (!workspaceId) return;
-    await fetch(`${API_BASE}/api/workspaces/${workspaceId}/files`, {
+    const res = await fetch(`${API_BASE}/api/workspaces/${workspaceId}/files`, {
       method: 'DELETE', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setWorkspaceActionError(data.error || 'Unable to delete item.');
+      return;
+    }
+    setWorkspaceActionError(null);
     if (activePath === path || activePath.startsWith(path + '/')) setActivePath('');
     setOpenFiles(p => p.filter(f => f !== path && !f.startsWith(path + '/')));
     refreshTree(workspaceId);
@@ -192,10 +419,16 @@ export default function Home() {
 
   const handleRename = async (oldPath: string, newPath: string) => {
     if (!workspaceId) return;
-    await fetch(`${API_BASE}/api/workspaces/${workspaceId}/rename`, {
+    const res = await fetch(`${API_BASE}/api/workspaces/${workspaceId}/rename`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ oldPath, newPath }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setWorkspaceActionError(data.error || 'Unable to rename item.');
+      return;
+    }
+    setWorkspaceActionError(null);
     if (fileContents[oldPath] !== undefined) {
       setFileContents(p => { const n = { ...p }; n[newPath] = n[oldPath]; delete n[oldPath]; return n; });
       setOpenFiles(p => p.map(f => f === oldPath ? newPath : f.startsWith(oldPath + '/') ? f.replace(oldPath, newPath) : f));
@@ -208,10 +441,16 @@ export default function Home() {
     if (!workspaceId || sourcePath === destPath || destPath.startsWith(sourcePath + '/')) return;
     const filename = sourcePath.split('/').pop() || '';
     const newPath  = destPath ? `${destPath}/${filename}` : filename;
-    await fetch(`${API_BASE}/api/workspaces/${workspaceId}/rename`, {
+    const res = await fetch(`${API_BASE}/api/workspaces/${workspaceId}/rename`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ oldPath: sourcePath, newPath }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setWorkspaceActionError(data.error || 'Unable to move item.');
+      return;
+    }
+    setWorkspaceActionError(null);
     setFileContents(p => { const n = { ...p }; if (n[sourcePath] !== undefined) { n[newPath] = n[sourcePath]; delete n[sourcePath]; } return n; });
     setOpenFiles(p => p.map(f => f === sourcePath ? newPath : f.startsWith(sourcePath + '/') ? f.replace(sourcePath, newPath) : f));
     if (activePath === sourcePath || activePath.startsWith(sourcePath + '/')) setActivePath(activePath.replace(sourcePath, newPath));
@@ -221,6 +460,12 @@ export default function Home() {
   const handleCodeChange = (val: string | undefined) => {
     if (activePath) setFileContents(p => ({ ...p, [activePath]: val ?? '' }));
   };
+
+  const stopActiveSession = useCallback(() => {
+    setSocketUrl(undefined);
+    setIsRunning(false);
+    setRunMode('idle');
+  }, []);
 
   const saveAllFiles = async () => {
     if (!workspaceId) return;
@@ -266,54 +511,36 @@ export default function Home() {
     return MAP[ext] || 'python';
   };
 
-  /* ── WebSocket refs for terminal ── */
-  const wsRef = useRef<WebSocket | null>(null);
-  const termRef = useRef<{ clear: () => void; reset: () => void; write: (d: string) => void } | null>(null);
-
   /* ── terminal execution ── */
   const connectTerminal = useCallback((interactive: boolean = false) => {
     if (!workspaceId) return;
 
-    if (wsRef.current) {
-      wsRef.current.close();
-    }
-    if (termRef.current) {
-      termRef.current.clear();
-      termRef.current.reset();
-    }
-
     setIsTerminalOpen(true);
-    setTimeout(() => {
-      let lang = 'python';
-      let pathParam = 'main.py';
-      if (activePath) {
-        lang = detectLanguage(activePath);
-        pathParam = activePath;
-      }
+    let lang = 'bash';
+    let pathParam = '';
 
-      const url = `${WS_BASE}/terminal` +
-        `?workspaceId=${encodeURIComponent(workspaceId)}` +
-        `&language=${encodeURIComponent(lang)}` +
-        `&filename=${encodeURIComponent(pathParam)}` +
-        `&interactive=${interactive}`;
+    if (!interactive && activePath) {
+      lang = detectLanguage(activePath);
+      pathParam = activePath;
+      setTerminalSessionLabel(`Run ${activePath}`);
+    } else {
+      setTerminalSessionLabel('Interactive shell');
+    }
 
-      wsRef.current = new WebSocket(url);
-      const ws = wsRef.current;
+    const query = new URLSearchParams({
+      workspaceId,
+      interactive: interactive ? 'true' : 'false',
+    });
 
-      ws.onopen = () => {
-        setIsRunning(true);
-      };
+    if (pathParam) {
+      query.set('language', lang);
+      query.set('filename', pathParam);
+    }
 
-      ws.onmessage = (e) => {
-        if (termRef.current) {
-          termRef.current.write(e.data);
-        }
-      };
-
-      ws.onclose = () => {
-        setIsRunning(false);
-      };
-    }, 100);
+    setSocketUrl(`${WS_BASE}/terminal?${query.toString()}`);
+    setIsRunning(true);
+    setRunMode(interactive ? 'interactive' : 'running');
+    setExecutionError(null);
   }, [workspaceId, activePath]);
 
   const runCode = useCallback(() => connectTerminal(false), [connectTerminal]);
@@ -322,6 +549,7 @@ export default function Home() {
   const handleRunCode = async () => {
     if (!workspaceId || !activePath) return;
     setIsRunning(true);
+    setRunMode('running');
     await saveAllFiles();
     connectTerminal(false);
   };
@@ -329,31 +557,60 @@ export default function Home() {
   const handleSubmit = async () => {
     if (!workspaceId || !activePath) return;
     setIsSubmitting(true);
+    setSubmissionState('submitting');
     await saveAllFiles();
     try {
+      setSubmissionState('grading');
       const res = await fetch(`${API_BASE}/api/submit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspaceId, language: detectLanguage(activePath), filename: activePath }),
+        body: JSON.stringify({
+          workspaceId,
+          language: detectLanguage(activePath),
+          filename: activePath,
+          taskId: taskSession?.taskId || activeTask?.id || null,
+          sessionId: taskSession?.sessionId || activeTask?.sessionId || null,
+          userId: taskSession?.userId || activeTask?.userId || null,
+        }),
       });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Submission failed.');
+      }
       setGradingData({
         score: data.score || 0,
         summary: data.summary || 'No summary.',
         failedAreas: data.failedAreas || [],
         improvementAreas: data.improvementAreas || [],
+        mode: data.mode,
+        taskTitle: data.taskTitle || null,
       });
+      setSubmissionState((data.score || 0) >= 70 ? 'passed' : 'failed');
       setSubmissionsHistory(p => [data, ...p]);
       setActiveSidebarTab('submissions');
       setShowGradingPage(true);
-    } catch {
+
+      if (data.taskStatus === 'completed') {
+        clearTaskState();
+        applyTaskMode(null, {
+          message: 'Task completed',
+          description: 'This task is finalized. The next task can now establish a new session.',
+        });
+      } else if (data.taskStatus) {
+        setActiveTask(current => current ? { ...current, status: data.taskStatus } : current);
+      }
+    } catch (error) {
       setGradingData({
         score: 0,
-        summary: 'Failed to connect to AI Grading Engine.',
-        failedAreas: ['Connection Error'],
-        improvementAreas: ['Start the backend server'],
+        summary: error instanceof Error ? error.message : 'Submission failed.',
+        failedAreas: ['Submission failed'],
+        improvementAreas: ['Try again after the backend execution and grading services are healthy.'],
+        mode: 'system_error',
+        taskTitle: null,
       });
+      setSubmissionState('failed');
       setShowGradingPage(true);
+      setActiveTask(current => current ? { ...current, status: 'failed' } : current);
     } finally {
       setIsSubmitting(false);
     }
@@ -373,13 +630,19 @@ export default function Home() {
      * h-screen w-screen overflow-hidden flex flex-col
      * Locks everything to viewport. Zero page scroll.
      */
-    <div className="h-screen w-screen overflow-hidden flex flex-col relative text-white">
+    <div className="h-screen w-screen overflow-hidden flex flex-col relative bg-background text-white">
       <div className="mesh-bg" />
 
-      {/* ═══════════════════════════════════════════
-          HEADER (MentrastChat TerminalHeader Replica)
-          ═══════════════════════════════════════════ */}
-      <header className="flex-shrink-0 w-full h-14 flex items-center justify-between px-5 z-50 bg-transparent border-b-0">
+      {workspaceError && (
+        <div className="absolute inset-0 z-[60] flex items-center justify-center bg-[#09090b]">
+          <div className="w-full max-w-md rounded-2xl border border-red-500/20 bg-black/60 p-6 text-center shadow-2xl">
+            <p className="text-sm font-semibold text-red-300">Workspace unavailable</p>
+            <p className="mt-2 text-sm text-zinc-300">{workspaceError}</p>
+          </div>
+        </div>
+      )}
+
+      <header className="flex-shrink-0 w-full h-16 flex items-center justify-between px-4 md:px-6 z-50 border-b border-white/[0.05] bg-[rgba(10,15,20,0.82)] backdrop-blur-xl">
         
         {/* ── LEFT: Logo & Mobile Toggle ────────────────────────────────── */}
         <div className="flex items-center gap-2 flex-shrink-0">
@@ -391,11 +654,8 @@ export default function Home() {
           </button>
           
           <div className="flex items-center gap-2">
-            <div className="w-5 h-5 rounded flex items-center justify-center bg-white text-black font-black text-[10px] tracking-tighter">
-              M
-            </div>
-            <span className="font-bold text-[13px] tracking-tight text-white hidden sm:block">
-              Mentrast <span className="opacity-40 font-normal">Playground</span>
+            <span className="font-semibold text-[15px] tracking-[0.02em] text-zinc-100 hidden sm:block">
+              CodePlay
             </span>
           </div>
         </div>
@@ -405,7 +665,7 @@ export default function Home() {
           <div className="pointer-events-auto w-full max-w-xs">
             <button
               onClick={() => toggleSidebar('search')}
-              className="flex items-center gap-2.5 px-4 py-1.5 rounded-lg border border-white/[0.06] bg-white/[0.025] hover:bg-white/[0.04] hover:border-white/[0.1] transition-all cursor-pointer w-full group active:scale-[0.98]"
+              className="flex items-center gap-2.5 px-4 py-2 rounded-xl border border-white/[0.06] bg-white/[0.03] hover:bg-white/[0.05] hover:border-white/[0.12] transition-all cursor-pointer w-full group active:scale-[0.98] shadow-[0_10px_30px_rgba(0,0,0,0.16)]"
               type="button"
             >
               <Search className="h-3.5 w-3.5 text-white/25 shrink-0" strokeWidth={2} />
@@ -430,24 +690,36 @@ export default function Home() {
           )}
 
           <button 
-            onClick={openInteractiveTerminal}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-white/[0.04] transition-colors cursor-pointer text-white/35 hover:text-white/60 group active:scale-95"
+            onClick={() => {
+              if (isRunning) {
+                stopActiveSession();
+                return;
+              }
+              openInteractiveTerminal();
+            }}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-white/[0.05] bg-white/[0.02] hover:bg-white/[0.05] transition-colors cursor-pointer text-zinc-400 hover:text-white disabled:opacity-50 group active:scale-95"
             title="Open Interactive Terminal"
           >
             <Terminal className="h-4 w-4" strokeWidth={1.5} />
             <span className="hidden lg:inline text-[10px] font-medium tracking-wider font-mono">
-              TERMINAL
+              {runMode === 'interactive' && isRunning ? 'STOP' : 'TERMINAL'}
             </span>
           </button>
 
           <button
-            onClick={runCode}
-            disabled={isRunning || !activePath}
+            onClick={() => {
+              if (runMode === 'running' && isRunning) {
+                stopActiveSession();
+                return;
+              }
+              handleRunCode();
+            }}
+            disabled={runMode !== 'running' && isRunning || !activePath}
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-white/[0.04] transition-colors cursor-pointer text-white/35 hover:text-white/60 disabled:opacity-50 group active:scale-95"
           >
             {isRunning ? <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} /> : <Play className="h-4 w-4" strokeWidth={1.5} />}
             <span className="hidden lg:inline text-[10px] font-medium tracking-wider font-mono">
-              {isRunning ? 'RUNNING' : 'RUN'}
+              {runMode === 'running' && isRunning ? 'STOP' : isRunning ? 'RUNNING' : 'RUN'}
             </span>
           </button>
 
@@ -456,9 +728,13 @@ export default function Home() {
           <button
             onClick={handleSubmit}
             disabled={isSubmitting || !activePath}
-            className="relative flex items-center justify-center gap-2 h-7 px-3 rounded text-[11px] font-semibold tracking-wide bg-white text-black hover:bg-zinc-200 transition-all cursor-pointer group active:scale-95 shadow-[0_0_15px_rgba(255,255,255,0.1)] disabled:opacity-50 disabled:cursor-not-allowed"
+            className="relative flex items-center justify-center gap-2 h-9 px-4 rounded-xl text-[11px] font-semibold tracking-wide bg-white text-black hover:bg-zinc-200 transition-all cursor-pointer group active:scale-95 shadow-[0_14px_40px_rgba(255,255,255,0.08)] disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {isSubmitting ? 'GRADING...' : 'SUBMIT'}
+            {submissionState === 'submitting' && 'SUBMITTING...'}
+            {submissionState === 'grading' && 'GRADING...'}
+            {submissionState === 'passed' && 'PASSED'}
+            {submissionState === 'failed' && 'FAILED'}
+            {submissionState === 'idle' && 'SUBMIT'}
           </button>
         </div>
       </header>
@@ -471,7 +747,7 @@ export default function Home() {
       <div className="flex-1 flex flex-row w-full overflow-hidden relative z-0">
 
         {/* ── ACTIVITY BAR ── */}
-        <aside className="hidden md:flex w-12 flex-shrink-0 flex-col items-center py-4 bg-transparent border-r border-white/[0.04] z-20">
+        <aside className="hidden md:flex w-14 flex-shrink-0 flex-col items-center py-4 bg-[rgba(8,12,18,0.72)] border-r border-white/[0.04] z-20 backdrop-blur-xl">
           {(
             [
               { tab: 'task' as const,        Icon: ClipboardList, label: 'Task' },
@@ -488,7 +764,7 @@ export default function Home() {
                 onClick={() => toggleSidebar(tab)}
                 className={`relative w-8 h-8 flex items-center justify-center rounded-lg mb-2
                   transition-all duration-200
-                  ${isActive ? 'text-white bg-white/[0.04]' : 'text-zinc-500 hover:text-white hover:bg-white/5'}`}
+                  ${isActive ? 'text-white bg-white/[0.05] shadow-[0_10px_20px_rgba(0,0,0,0.18)]' : 'text-zinc-500 hover:text-white hover:bg-white/[0.04]'}`}
               >
                 {isActive && (
                   <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-1 h-4 rounded-r-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.4)]" />
@@ -503,15 +779,15 @@ export default function Home() {
         {(isExplorerOpen || isMobileMenuOpen) && (
           <aside
             className={`
-              bg-[#09090b] flex-shrink-0 flex flex-col h-full z-10 border-r border-white/[0.04]
+              bg-[rgba(9,12,18,0.88)] flex-shrink-0 flex flex-col h-full z-10 border-r border-white/[0.04] backdrop-blur-xl
               ${isMobileMenuOpen
-                ? 'absolute inset-y-0 left-0 z-40 w-80 shadow-[10px_0_30px_rgba(0,0,0,0.5)]'
-                : 'w-72'
+                ? 'absolute inset-y-0 left-0 z-40 w-[85vw] max-w-80 shadow-[10px_0_30px_rgba(0,0,0,0.5)]'
+                : 'w-64 xl:w-72'
               }
             `}
           >
             {/* Sidebar header — h-10 */}
-            <div className="h-10 flex-shrink-0 flex flex-row items-center justify-between px-4 border-b border-white/[0.02]">
+            <div className="h-12 flex-shrink-0 flex flex-row items-center justify-between px-4 border-b border-white/[0.04]">
               <span className="text-[10px] font-semibold text-white/50 select-none tracking-widest uppercase">
                 {activeSidebarTab}
               </span>
@@ -519,20 +795,20 @@ export default function Home() {
                 {activeSidebarTab === 'explorer' && (
                   <>
                     <button
-                      onClick={() => setCreatingNode({ path: selectedPath, type: 'file' })}
+                      onClick={() => openCreateAtSelection('file')}
                       title="New File"
-                      className="w-5 h-5 flex items-center justify-center rounded text-white/30
-                                 hover:text-white hover:bg-white/5 transition-colors"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.03] px-2.5 text-[11px] font-medium text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors"
                     >
                       <FilePlus size={12} />
+                      <span>File</span>
                     </button>
                     <button
-                      onClick={() => setCreatingNode({ path: selectedPath, type: 'folder' })}
+                      onClick={() => openCreateAtSelection('folder')}
                       title="New Folder"
-                      className="w-5 h-5 flex items-center justify-center rounded text-white/30
-                                 hover:text-white hover:bg-white/5 transition-colors"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.03] px-2.5 text-[11px] font-medium text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors"
                     >
                       <FolderPlus size={12} />
+                      <span>Folder</span>
                     </button>
                   </>
                 )}
@@ -563,14 +839,29 @@ export default function Home() {
                       </div>
                       <div className="mt-2 p-3 rounded-lg bg-zinc-900 border border-zinc-800">
                         <h3 className="text-[10px] uppercase tracking-widest text-white font-bold mb-2">Passing Criteria</h3>
-                        <p className="leading-relaxed text-zinc-300 whitespace-pre-wrap">{activeTask.criteria}</p>
+                        {activeTask.requirements && activeTask.requirements.length > 0 ? (
+                          <div className="space-y-2">
+                            {activeTask.requirements.map((requirement, index) => (
+                              <div key={`${requirement}-${index}`} className="rounded-lg border border-white/[0.05] bg-white/[0.02] px-3 py-2 text-zinc-300 leading-relaxed">
+                                {requirement}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="leading-relaxed text-zinc-300 whitespace-pre-wrap">{activeTask.criteria}</p>
+                        )}
+                      </div>
+                      <div className="rounded-lg border border-white/[0.05] bg-white/[0.02] px-3 py-2">
+                        <h3 className="text-[10px] uppercase tracking-widest text-zinc-500 font-bold mb-2">Submission Mode</h3>
+                        <p className="text-zinc-300 leading-relaxed">Grading runs against the active task requirements for this workspace.</p>
                       </div>
                     </div>
                   ) : (
-                    <div className="flex-1 flex flex-col items-center justify-center text-center opacity-50">
+                    <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
                       <ClipboardList size={32} className="mb-3 text-zinc-500" />
-                      <p>No active task assigned.</p>
-                      <p className="text-xs mt-1">You can explore freely.</p>
+                      <p className="text-sm font-medium text-white/80">{taskPanelCopy.message}</p>
+                      <p className="mt-1 text-xs text-zinc-500">{taskPanelCopy.description}</p>
+                      <p className="mt-4 text-[11px] uppercase tracking-[0.18em] text-zinc-600">Submission mode: code review</p>
                     </div>
                   )}
                 </div>
@@ -580,6 +871,7 @@ export default function Home() {
               {(activeSidebarTab === 'explorer' || isMobileMenuOpen) && (
                 <FileExplorer
                   tree={tree}
+                  errorMessage={workspaceActionError}
                   activePath={activePath}
                   selectedPath={selectedPath}
                   setSelectedPath={setSelectedPath}
@@ -591,6 +883,7 @@ export default function Home() {
                   onRename={handleRename}
                   onDelete={handleDelete}
                   onMove={handleMove}
+                  onCreateFromRoot={openCreateAtSelection}
                 />
               )}
 
@@ -674,7 +967,7 @@ export default function Home() {
                     );
                   }) : (
                     <p className="text-xs text-white/25 text-center mt-10 leading-relaxed px-2">
-                      No submissions yet.<br />Click Submit to get AI feedback.
+                      No submissions yet.<br />Run your code, then submit when you want an evaluation.
                     </p>
                   )}
                 </div>
@@ -687,7 +980,7 @@ export default function Home() {
         <main className="flex-1 flex flex-col min-w-0 bg-transparent relative z-0">
 
           {/* Editor Header / Breadcrumbs (Capsule Tab bar) */}
-          <div className="h-10 flex-shrink-0 flex flex-row items-center px-4 border-b border-white/[0.02] bg-transparent overflow-x-auto [&::-webkit-scrollbar]:hidden">
+          <div className="h-11 flex-shrink-0 flex flex-row items-center px-4 border-b border-white/[0.04] bg-[rgba(10,15,20,0.42)] overflow-x-auto [&::-webkit-scrollbar]:hidden backdrop-blur-xl">
             <div className="flex flex-row items-center h-full min-w-0 gap-1">
               {openFiles.map(filepath => {
                 const filename = filepath.split('/').pop() || '';
@@ -725,9 +1018,13 @@ export default function Home() {
 
           {/* ── EDITOR CANVAS — flex-1 overflow-hidden ── */}
           <div className="flex-1 overflow-hidden relative bg-transparent">
-            {activePath ? (
+            {!workspaceReady ? (
+              <div className="w-full h-full flex items-center justify-center text-sm text-zinc-500">
+                Preparing workspace...
+              </div>
+            ) : activePath ? (
               /* Code editor fills this container 100% */
-              <div className="w-full h-full rounded-tl-xl overflow-hidden shadow-inner mt-2 ml-2 bg-[#000000] border-t border-l border-white/[0.04]">
+              <div className="w-full h-full rounded-tl-2xl overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] mt-2 ml-2 bg-[#0b0f14] border-t border-l border-white/[0.04]">
                 <CodeEditor
                   code={fileContents[activePath] || ''}
                   onChange={handleCodeChange}
@@ -745,20 +1042,20 @@ export default function Home() {
                 </div>
                 <div className="text-center z-10">
                   <h2 className="text-2xl font-bold text-white tracking-tight mb-2">
-                    Welcome to Your Workspace
+                    Start with a Clean Workspace
                   </h2>
                   <p className="text-sm text-zinc-400 max-w-sm leading-relaxed mb-8 mx-auto">
                     Your workspace is completely empty. Create a file or folder to start building your next great idea.
                   </p>
-                  <div className="flex flex-row justify-center gap-4">
+                  <div className="flex flex-col sm:flex-row justify-center gap-4">
                     <button
-                      onClick={() => { setIsExplorerOpen(true); setActiveSidebarTab('explorer'); setCreatingNode({ path: '', type: 'file' }); }}
+                      onClick={() => openCreateAtSelection('file')}
                       className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white text-black font-semibold hover:bg-zinc-200 transition-all shadow-sm"
                     >
                       <FilePlus size={16} /> New File
                     </button>
                     <button
-                      onClick={() => { setIsExplorerOpen(true); setActiveSidebarTab('explorer'); setCreatingNode({ path: '', type: 'folder' }); }}
+                      onClick={() => openCreateAtSelection('folder')}
                       className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 font-medium hover:bg-zinc-800 hover:text-white transition-all"
                     >
                       <FolderPlus size={16} /> New Folder
@@ -772,8 +1069,8 @@ export default function Home() {
           {/* ── TERMINAL — resizable, slides in below editor ── */}
           {isTerminalOpen && !showGradingPage && (
             <div
-              className="flex-shrink-0 flex flex-col bg-[#09090b] border-t border-white/[0.04] z-20"
-              style={{ height: terminalHeight }}
+              className="flex-shrink-0 flex flex-col bg-[rgba(9,12,18,0.9)] border-t border-white/[0.04] z-20 backdrop-blur-xl"
+              style={{ height: isMobileMenuOpen ? Math.min(terminalHeight, 220) : terminalHeight }}
             >
               {/* Drag handle — grab here to resize */}
               <div
@@ -802,7 +1099,7 @@ export default function Home() {
                 <div className="flex flex-row items-center gap-2">
                   {socketUrl && (
                     <button
-                      onClick={() => { setSocketUrl(undefined); setIsRunning(false); }}
+                      onClick={stopActiveSession}
                       title="Kill process"
                       className="w-6 h-6 flex items-center justify-center rounded-md
                                  text-zinc-500 hover:text-white hover:bg-white/10 transition-colors"
@@ -823,19 +1120,38 @@ export default function Home() {
               <div className="flex-1 overflow-hidden min-h-0 relative">
                 <TerminalWindow
                   socketUrl={socketUrl}
-                  onKill={() => { setSocketUrl(undefined); setIsRunning(false); }}
+                  sessionLabel={terminalSessionLabel}
+                  isRunning={isRunning}
+                  onSessionStateChange={(state) => {
+                    if (state === 'closed') {
+                      setIsRunning(false);
+                      setRunMode('idle');
+                    }
+                    if (state === 'error') {
+                      setIsRunning(false);
+                      setRunMode('idle');
+                      setExecutionError('Execution failed. Check the terminal output and try again.');
+                    }
+                  }}
+                    onKill={stopActiveSession}
                 />
               </div>
             </div>
           )}
 
+          {executionError && !showGradingPage && (
+            <div className="absolute bottom-4 right-4 z-30 rounded-lg border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-100 shadow-lg">
+              {executionError}
+            </div>
+          )}
+
           {/* ══ GRADING OVERLAY — absolute over editor area ══ */}
           {showGradingPage && gradingData && (
-            <div className="absolute inset-0 bg-[#0d0d0f] z-30 flex flex-col overflow-y-auto">
+            <div className="absolute inset-0 bg-[rgba(9,12,18,0.96)] z-30 flex flex-col overflow-y-auto backdrop-blur-xl">
               {/* Grading header */}
               <div className="h-12 flex-shrink-0 flex flex-row items-center justify-between
                               px-6 border-b border-white/[0.06] bg-[#09090b]">
-                <h1 className="text-sm font-bold text-white tracking-tight">Assessment Results</h1>
+                <h1 className="text-sm font-bold text-white tracking-tight">Evaluation Results</h1>
                 <button
                   onClick={() => setShowGradingPage(false)}
                   className="h-7 px-3 flex items-center gap-1.5 rounded border border-white/10
@@ -889,6 +1205,16 @@ export default function Home() {
 
                   {/* Summary + details */}
                   <div className="flex-1 flex flex-col gap-4 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[10px] uppercase tracking-[0.18em] text-zinc-400">
+                        {gradingData.mode === 'task' ? 'Task Evaluation' : gradingData.mode === 'freeplay' ? 'Code Review' : 'System State'}
+                      </span>
+                      {gradingData.taskTitle && (
+                        <span className="rounded-full border border-sky-500/20 bg-sky-500/10 px-2.5 py-1 text-[10px] uppercase tracking-[0.18em] text-sky-200">
+                          {gradingData.taskTitle}
+                        </span>
+                      )}
+                    </div>
                     <div className="p-5 rounded-xl border border-zinc-800 bg-zinc-900/50">
                       <div className="flex items-center gap-2 mb-3">
                         <Bot size={12} className="text-white/30" />

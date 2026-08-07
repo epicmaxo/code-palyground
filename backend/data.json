@@ -1,0 +1,29 @@
+{
+  "tasks": [
+    {
+      "id": "task_test",
+      "workspaceId": "ws_test",
+      "sessionId": "session_test",
+      "userId": "user_test",
+      "title": "Title",
+      "description": "Desc",
+      "criteria": "Req1\nReq2",
+      "status": "completed",
+      "created_at": "2026-08-07T05:04:41.240Z",
+      "updated_at": "2026-08-07T05:04:56.529Z",
+      "completed_at": "2026-08-07T05:04:56.529Z"
+    }
+  ],
+  "taskSessions": [
+    {
+      "sessionId": "session_test",
+      "taskId": "task_test",
+      "userId": "user_test",
+      "workspaceId": "ws_test",
+      "status": "completed",
+      "created_at": "2026-08-07T05:04:52.347Z",
+      "updated_at": "2026-08-07T05:04:56.530Z",
+      "completed_at": "2026-08-07T05:04:56.530Z"
+    }
+  ]
+}

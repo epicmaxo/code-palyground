@@ -16,6 +16,15 @@ const { ensureImage } = require('./image-manager');
 const { detectLanguage } = require('./language-detector');
 const { LANGUAGE_CONFIG } = require('./docker');
 
+function sanitizeRelativePath(filename) {
+  return String(filename || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(segment => segment.replace(/[^a-zA-Z0-9._-]/g, '_'))
+    .filter(Boolean)
+    .join('/');
+}
+
 // ─── Validator Definitions ────────────────────────────────────────────────────
 // For each language:
 //   image     - Docker image (should match docker.js config)
@@ -302,10 +311,12 @@ const VALIDATE_TIMEOUT_MS = 10000; // 10 seconds max for syntax checking
  * @returns {Promise<Array<{line: number, column: number, message: string}>>}
  */
 async function validateCode(workspaceDir, language, filename) {
+  const safeFilename = sanitizeRelativePath(filename);
+
   // Auto-detect language if not provided
   let lang = language;
   if (!lang || !VALIDATOR_CONFIG[lang]) {
-    const detection = detectLanguage(filename);
+    const detection = detectLanguage(safeFilename);
     lang = detection.language;
   }
 
@@ -341,7 +352,7 @@ async function validateCode(workspaceDir, language, filename) {
       '-v', `${hostDir}:/app`,
       '-w', '/app',
       config.image,
-      ...config.cmd(filename),
+      ...config.cmd(safeFilename),
     ];
 
     const proc = spawn('docker', dockerArgs);
