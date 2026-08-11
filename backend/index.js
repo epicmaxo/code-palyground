@@ -11,8 +11,10 @@ const { executeCode, LANGUAGE_CONFIG } = require('./docker');
 const { detectLanguage } = require('./language-detector');
 const { warmImages, isDockerAvailable } = require('./image-manager');
 const db = require('./db');
-const { createLaunchToken, verifyLaunchToken, revokeLaunchToken } = require('./launch-engine');
+const { createLaunchToken, verifyLaunchToken: verifyLaunchTokenEngine, revokeLaunchToken } = require('./launch-engine');
 const { startCleanupDaemon } = require('./cleanup-engine');
+const { verifyLaunchToken, sendCompletionWebhook, getSecret } = require('./integration');
+
 
 const app = express();
 app.use(cors());
@@ -170,7 +172,7 @@ function parseTaskPayload(body = {}) {
   const taskPayload = body.task && typeof body.task === 'object' ? body.task : body;
   const taskId = sanitizeIdentifier(body.taskId || `task_${Date.now()}`, 'taskId');
   const sessionId = sanitizeIdentifier(body.sessionId || body.workspaceId || `session_${Date.now()}`, 'sessionId');
-  const userId = sanitizeIdentifier(body.userId || 'anonymous', 'userId');
+  const userId = sanitizeIdentifier(body.userId || body.externalUserId || 'anonymous', 'userId');
   const workspaceId = sanitizeIdentifier(body.workspaceId || sessionId, 'workspaceId');
 
   const title = taskPayload.title || body.title || 'New Task';
@@ -223,10 +225,17 @@ function parseTaskPayload(body = {}) {
     description,
     criteria,
     requirements: Array.isArray(taskPayload.requirements) ? taskPayload.requirements : [],
-    initialFiles: specification.initialFiles,
-    specification
+    initialFiles: specification.initialFiles || (Array.isArray(body.initialFiles) ? body.initialFiles : []),
+    specification,
+    source: body.source || taskPayload.source || 'codeplay',
+    externalUserId: body.externalUserId || userId,
+    lessonId: body.lessonId || taskPayload.lessonId || null,
+    courseId: body.courseId || taskPayload.courseId || null,
+    caveats: Array.isArray(body.caveats) ? body.caveats : (taskPayload.caveats || []),
+    studentInstructions: body.studentInstructions || taskPayload.studentInstructions || '',
   };
 }
+
 
 function getTaskByWorkspaceId(workspaceId) {
   const stmt = db.prepare('SELECT * FROM tasks WHERE workspaceId = ? ORDER BY created_at DESC LIMIT 1');
@@ -240,7 +249,7 @@ function getTaskSessionBySessionId(sessionId) {
 
 function persistTaskAndSession(taskRecord) {
   const specJson = JSON.stringify(taskRecord.specification || {});
-  const insertTask = db.prepare('INSERT INTO tasks (id, workspaceId, sessionId, userId, title, description, criteria, status, specification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const insertTask = db.prepare('INSERT INTO tasks (id, workspaceId, sessionId, userId, title, description, criteria, status, specification, source, externalUserId, lessonId, courseId, caveats, studentInstructions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   insertTask.run(
     taskRecord.taskId,
     taskRecord.workspaceId,
@@ -250,16 +259,25 @@ function persistTaskAndSession(taskRecord) {
     taskRecord.description,
     taskRecord.criteria,
     TASK_STATUS.ACTIVE,
-    specJson
+    specJson,
+    taskRecord.source || 'codeplay',
+    taskRecord.externalUserId || taskRecord.userId,
+    taskRecord.lessonId || null,
+    taskRecord.courseId || null,
+    taskRecord.caveats || [],
+    taskRecord.studentInstructions || ''
   );
 
-  const insertSession = db.prepare('INSERT INTO task_sessions (sessionId, taskId, userId, workspaceId, status) VALUES (?, ?, ?, ?, ?)');
+  const insertSession = db.prepare('INSERT INTO task_sessions (sessionId, taskId, userId, workspaceId, status, source, lessonId, courseId) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
   insertSession.run(
     taskRecord.sessionId,
     taskRecord.taskId,
     taskRecord.userId,
     taskRecord.workspaceId,
-    TASK_STATUS.ACTIVE
+    TASK_STATUS.ACTIVE,
+    taskRecord.source || 'codeplay',
+    taskRecord.lessonId || null,
+    taskRecord.courseId || null
   );
 }
 
@@ -288,11 +306,26 @@ function buildTaskResponse(task, session) {
     criteria: task.criteria,
     status: session.status,
     specification: spec,
-    requirements: task.criteria.split(/\r?\n/).map(item => item.trim()).filter(Boolean),
+    source: task.source || 'codeplay',
+    lessonId: task.lessonId || null,
+    courseId: task.courseId || null,
+    caveats: task.caveats || (spec ? spec.caveats : []),
+    studentInstructions: task.studentInstructions || (spec ? spec.studentInstructions : ''),
+    requirements: task.criteria
+      ? task.criteria.split(/\r?\n/).map(item => item.trim()).filter(Boolean)
+      : [],
   };
 }
 
+
+
+// ─── Background Image Pre-warm ───────────────────────────────────────────────
+
+
+// Pull the most common language images in the background after server start.
+// This makes first-run execution instant for Python, Node, GCC users.
 (async () => {
+
   try {
     const available = await isDockerAvailable();
     if (!available) {
@@ -811,11 +844,11 @@ app.post('/api/submit', authorizeLaunchToken, rateLimiter(30), async (req, res) 
     });
 
     const aiResult = JSON.parse(rawAiOutput);
-    const finalScore = Math.round((0.5 * deterministicResults.deterministicScore) + (0.5 * (aiResult.score || 0)));
+    const finalScore = Math.round((0.5 * (deterministicResults?.deterministicScore || 0)) + (0.5 * (aiResult.score || 0)));
 
     const failedAreas = [
-      ...deterministicResults.requiredFilesDetails.filter(d => !d.passed).map(d => d.message),
-      ...deterministicResults.testDetails.filter(d => !d.passed).map(d => d.message),
+      ...(deterministicResults?.requiredFilesDetails || []).filter(d => !d.passed).map(d => d.message),
+      ...(deterministicResults?.testDetails || []).filter(d => !d.passed).map(d => d.message),
       ...(aiResult.failedAreas || [])
     ];
 
@@ -824,7 +857,7 @@ app.post('/api/submit', authorizeLaunchToken, rateLimiter(30), async (req, res) 
       summary: aiResult.summary || 'Code evaluated against task specification.',
       failedAreas,
       improvementAreas: aiResult.improvementAreas || [],
-      deterministicScore: deterministicResults.deterministicScore,
+      deterministicScore: deterministicResults?.deterministicScore || 0,
       mode: task ? 'task' : 'freeplay',
       taskTitle: task?.title || null,
       taskId: task?.id || null,
@@ -837,8 +870,27 @@ app.post('/api/submit', authorizeLaunchToken, rateLimiter(30), async (req, res) 
     const savedSubmission = saveSubmission(workspaceId, evaluationResult);
 
     if (task && session) {
-      updateTaskLifecycle(task.id, session.sessionId, finalScore >= 70 ? TASK_STATUS.COMPLETED : TASK_STATUS.FAILED);
+      const finalStatus = finalScore >= 70 ? TASK_STATUS.COMPLETED : TASK_STATUS.FAILED;
+      updateTaskLifecycle(task.id, session.sessionId, finalStatus);
+
+      // Webhook callback to AI Learning App if task originated from learning app
+      if (task.source === 'learning_app' || task.lessonId || session.lessonId) {
+        const isPassed = finalScore >= 70;
+        sendCompletionWebhook({
+          taskId: task.id,
+          sessionId: session.sessionId,
+          lessonId: task.lessonId || session.lessonId,
+          courseId: task.courseId || session.courseId,
+          externalUserId: task.externalUserId || session.userId || userId,
+          status: isPassed ? TASK_STATUS.COMPLETED : TASK_STATUS.FAILED,
+          score: finalScore,
+          completed: isPassed,
+          summary: evaluationResult.summary,
+          criteria: failedAreas
+        }).catch(err => console.error('[Webhook Dispatch Error]', err.message));
+      }
     }
+
 
     res.json(savedSubmission);
   } catch (error) {
@@ -875,17 +927,149 @@ function sanitizeLearningAssistantOutput(text) {
   return text;
 }
 
-app.post('/api/chat', authorizeLaunchToken, rateLimiter(40), async (req, res) => {
+// ─── AI Integration Task Endpoint ───────────────────────────────────────────
+app.post('/api/integrations/learning/task', async (req, res) => {
+
+  const secretHeader = req.headers['x-integration-secret'] || req.headers['authorization'];
+  const expectedSecret = getSecret();
+
+  if (secretHeader && secretHeader !== expectedSecret && secretHeader !== `Bearer ${expectedSecret}`) {
+    return res.status(401).json({ error: 'Unauthorized integration request.' });
+  }
+
+  const { lessonId, courseId, externalUserId, externalSessionId, workspaceId: reqWorkspaceId, title, description, learningObjectives, requirements, language, starterCode, difficulty } = req.body;
+
+  if (!lessonId || !externalUserId) {
+    return res.status(400).json({ error: 'lessonId and externalUserId are required.' });
+  }
+
+  const sessionId = sanitizeIdentifier(externalSessionId || `sess_${externalUserId}_${lessonId}`, 'sessionId');
+  const workspaceId = sanitizeIdentifier(reqWorkspaceId || `ws_${externalUserId}_${lessonId}`, 'workspaceId');
+  const taskId = sanitizeIdentifier(`task_${sessionId}`, 'taskId');
+
+  try {
+    ensureWorkspace(workspaceId);
+
+    // AI Task Specification Generation
+    let generatedSpec = {
+      caveats: [
+        "Only modify the files provided in the workspace.",
+        "Ensure all requirements are tested before submitting.",
+        "Do not rely on external CDN scripts unless specified."
+      ],
+      studentInstructions: `Welcome! Your task for "${title || 'this lesson'}" is to implement the requirements below using ${language || 'code'}.`,
+      initialFiles: starterCode ? [{ filename: `index.${language === 'python' ? 'py' : 'js'}`, content: starterCode }] : []
+    };
+
+    if (AI_API_KEY) {
+      try {
+        const specPrompt = `
+          You are an AI Curriculum Architect for a coding platform.
+          Generate a structured specification for a coding task based on this lesson context:
+          
+          Title: ${title}
+          Description: ${description}
+          Objectives: ${JSON.stringify(learningObjectives || [])}
+          Requirements: ${JSON.stringify(requirements || [])}
+          Language: ${language || 'javascript'}
+          Difficulty: ${difficulty || 'beginner'}
+          
+          Respond strictly in JSON with these keys:
+          "studentInstructions": Markdown string guiding the student step-by-step.
+          "caveats": Array of 3-5 specific constraint strings.
+          "initialFileName": Main filename (e.g. "index.js", "app.py", "index.html").
+          "starterCode": Clean starter code template.
+        `;
+
+        if (isOpenAI) {
+          const aiRes = await fetch('https://api.openai.com/v1/chat/completions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${AI_API_KEY}` },
+            body: JSON.stringify({
+              model: 'gpt-4o-mini',
+              messages: [{ role: 'user', content: specPrompt }],
+              response_format: { type: 'json_object' }
+            })
+          });
+          const aiData = await aiRes.json();
+          if (aiData.choices && aiData.choices[0]) {
+            const parsed = JSON.parse(aiData.choices[0].message.content);
+            generatedSpec.studentInstructions = parsed.studentInstructions || generatedSpec.studentInstructions;
+            generatedSpec.caveats = Array.isArray(parsed.caveats) ? parsed.caveats : generatedSpec.caveats;
+            if (parsed.initialFileName && parsed.starterCode) {
+              generatedSpec.initialFiles = [{ filename: parsed.initialFileName, content: parsed.starterCode }];
+            }
+          }
+        }
+      } catch (specErr) {
+        console.warn('[AI Task Gen Error]', specErr.message);
+      }
+    }
+
+    if (generatedSpec.initialFiles.length > 0) {
+      generatedSpec.initialFiles.forEach(f => saveFile(workspaceId, f.filename, f.content));
+    } else {
+      const mainFile = language === 'python' ? 'script.py' : (language === 'html' ? 'index.html' : 'index.js');
+      saveFile(workspaceId, mainFile, starterCode || `// Starter code for ${title}\n`);
+    }
+
+    const readmeContent = `# ${title}\n\n${generatedSpec.studentInstructions}\n\n### Important Caveats & Constraints:\n${generatedSpec.caveats.map(c => `- ${c}`).join('\n')}\n\n### Requirements:\n${(requirements || []).map(r => `- ${r}`).join('\n')}`;
+    saveFile(workspaceId, 'README.md', readmeContent);
+
+    const taskPayload = {
+      taskId,
+      sessionId,
+      userId: externalUserId,
+      workspaceId,
+      title,
+      description: description || title,
+      criteria: Array.isArray(requirements) ? requirements.join('\n') : (requirements || ''),
+      source: 'learning_app',
+      externalUserId,
+      lessonId,
+      courseId,
+      caveats: generatedSpec.caveats,
+      studentInstructions: generatedSpec.studentInstructions
+    };
+
+    persistTaskAndSession(taskPayload);
+
+    res.json({
+      taskId,
+      sessionId,
+      userId: externalUserId,
+      workspaceId,
+      title,
+      status: TASK_STATUS.ACTIVE,
+      caveats: generatedSpec.caveats,
+      studentInstructions: generatedSpec.studentInstructions
+    });
+  } catch (err) {
+    console.error('[Integration Task Creation Error]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── AI Pair Programmer Chat Endpoint ─────────────────────────────────────────
+app.post('/api/chat', async (req, res) => {
   const { workspaceId, filename, prompt, codeContent } = req.body;
+
 
   try {
     ensureAiConfigured();
     const task = workspaceId ? getTaskByWorkspaceId(workspaceId) : null;
+    const taskContext = task ? `
+      Task Title: ${task.title}
+      Instructions: ${task.studentInstructions || task.description}
+      Caveats: ${Array.isArray(task.caveats) ? task.caveats.join(', ') : ''}
+    ` : '';
 
     const systemInstruction = `
       You are the official CodePlay AI Learning Assistant.
       HARD PRODUCT CONSTRAINT: You are a learning assistant, NOT a code generator or copilot.
       Your purpose is to help the student understand concepts and solve problems themselves.
+
+      ${taskContext}
 
       TASK_MODE = LEARNING_ONLY
 
@@ -904,6 +1088,7 @@ app.post('/api/chat', authorizeLaunchToken, rateLimiter(40), async (req, res) =>
       Current Task: ${task ? task.title : 'Freeplay Coding'}
     `;
 
+
     const userMessage = `
       Current Code:
       \`\`\`
@@ -911,6 +1096,15 @@ app.post('/api/chat', authorizeLaunchToken, rateLimiter(40), async (req, res) =>
       \`\`\`
 
       User Question: ${prompt}
+
+      CRITICAL TUTOR GUARDRAILS:
+      1. HINTS AND GUIDANCE ONLY: Explain concepts, point out logical mistakes, and guide the student with targeted questions or pseudocode.
+      2. NO COMPLETE SOLUTIONS: You MUST NEVER generate the full completed assignment or provide copy-paste solutions for the user's task.
+      3. REFUSE FULL SOLUTION REQUESTS: If the user asks you to "write the whole code" or "do my assignment", politely refuse and offer step-by-step guidance instead.
+      4. NO HIDDEN TEST REVEALS: Do not reveal hidden test criteria or secret scoring rules.
+      
+      Respond directly in Markdown.
+
     `;
 
     const rawReply = await callAI({
@@ -928,6 +1122,7 @@ app.post('/api/chat', authorizeLaunchToken, rateLimiter(40), async (req, res) =>
     });
   }
 });
+
 
 const { validateCode } = require('./validator');
 
