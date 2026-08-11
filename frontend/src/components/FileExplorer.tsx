@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ChevronRight, Trash2, Edit2,
   File as FileIcon, Terminal,
   FolderOpen, Folder, Code2,
-  FilePlus, FolderPlus, FileCode, FileJson, FileText
+  FilePlus, FolderPlus, FileCode, FileJson, FileText,
+  Copy, ExternalLink
 } from 'lucide-react';
 
 export type FileNode = {
@@ -28,18 +29,25 @@ export interface FileExplorerProps {
   onMove: (sourcePath: string, destPath: string) => void;
   errorMessage?: string | null;
   onCreateFromRoot: (type: 'file' | 'folder') => void;
+  requiredFiles?: string[];
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  node: FileNode | null;
 }
 
 const isValidNodeName = (value: string) => /^[^\\/:*?"<>|]+$/.test(value) && value.trim().length > 0;
 
 /* ══════════════════════════════════════════════════════
-   ICON SYSTEM — Capsule-pill language badges & standard folders
+   ICON SYSTEM — Language icons & standard folders
    ══════════════════════════════════════════════════════ */
 
 const FolderSvg = ({ isOpen }: { isOpen: boolean }) => (
   isOpen
-    ? <FolderOpen size={14} strokeWidth={1.5} className="shrink-0 text-zinc-400" />
-    : <Folder size={14} strokeWidth={1.5} className="shrink-0 text-zinc-500" />
+    ? <FolderOpen size={14} strokeWidth={1.5} className="shrink-0 text-[#38bdf8]" />
+    : <Folder size={14} strokeWidth={1.5} className="shrink-0 text-zinc-400" />
 );
 
 export const getFileIcon = (filename: string) => {
@@ -48,16 +56,16 @@ export const getFileIcon = (filename: string) => {
   if (['py'].includes(ext)) {
     return <FileCode size={14} className="shrink-0 text-sky-400" />;
   }
-  if (['js', 'jsx'].includes(ext)) {
+  if (['js', 'jsx', 'mjs', 'cjs'].includes(ext)) {
     return <FileCode size={14} className="shrink-0 text-amber-400" />;
   }
   if (['ts', 'tsx'].includes(ext)) {
     return <FileCode size={14} className="shrink-0 text-blue-400" />;
   }
-  if (['html'].includes(ext)) {
+  if (['html', 'htm'].includes(ext)) {
     return <FileCode size={14} className="shrink-0 text-orange-500" />;
   }
-  if (['css'].includes(ext)) {
+  if (['css', 'scss', 'less', 'postcss'].includes(ext)) {
     return <FileCode size={14} className="shrink-0 text-indigo-400" />;
   }
   if (['rs'].includes(ext)) {
@@ -66,14 +74,17 @@ export const getFileIcon = (filename: string) => {
   if (['go'].includes(ext)) {
     return <FileCode size={14} className="shrink-0 text-cyan-400" />;
   }
-  if (['cpp', 'cc', 'c', 'h'].includes(ext)) {
+  if (['cpp', 'cc', 'cxx', 'c', 'h', 'hpp'].includes(ext)) {
     return <FileCode size={14} className="shrink-0 text-blue-500" />;
   }
   if (['json', 'yaml', 'yml', 'toml'].includes(ext)) {
     return <FileJson size={14} className="shrink-0 text-emerald-400" />;
   }
-  if (['sh', 'bash', 'ps1', 'bat'].includes(ext)) {
+  if (['sh', 'bash', 'zsh', 'ps1', 'bat'].includes(ext)) {
     return <Terminal size={14} className="shrink-0 text-green-400" />;
+  }
+  if (['md', 'markdown'].includes(ext)) {
+    return <FileText size={14} className="shrink-0 text-purple-400" />;
   }
   return <FileText size={14} className="shrink-0 text-zinc-400" />;
 };
@@ -89,7 +100,7 @@ const IndentGuides = ({ level }: { level: number }) => {
         <div
           key={i}
           className="absolute top-0 bottom-0 w-px bg-white/[0.06]"
-          style={{ left: `${i * 18 + 18}px` }}
+          style={{ left: `${i * 16 + 16}px` }}
         />
       ))}
     </div>
@@ -106,8 +117,7 @@ const CreateInput = ({
   onSubmit: (val: string) => void; onCancel: () => void;
 }) => {
   const [val, setVal] = useState('');
-  const submitted = React.useRef(false);
-
+  const submitted = useRef(false);
 
   const handleSubmit = () => {
     if (submitted.current) return;
@@ -124,40 +134,37 @@ const CreateInput = ({
 
   return (
     <div
-      className="relative flex items-center gap-2.5 h-[34px] mx-1"
-      style={{ paddingLeft: `${level * 18 + 22}px`, paddingRight: '12px' }}
+      className="relative flex items-center gap-2 h-[30px] mx-1"
+      style={{ paddingLeft: `${level * 16 + 18}px`, paddingRight: '12px' }}
     >
       <IndentGuides level={level} />
       {type === 'folder' ? <FolderSvg isOpen={false} /> : <FileIcon size={14} className="text-zinc-500 shrink-0" />}
       <input
         autoFocus
-        className="bg-[#111827] border border-white/[0.08] focus:border-sky-400/80 focus:shadow-[0_0_0_1px_rgba(56,189,248,0.2)]
-                   rounded-md px-2.5 outline-none text-sm text-zinc-100
-                   placeholder:text-zinc-500 flex-1 min-w-0 h-7
-                   font-[Inter,system-ui,sans-serif] transition-all"
+        className="bg-[#111827] border border-sky-400/80 focus:ring-1 focus:ring-sky-400
+                   rounded px-2 outline-none text-xs text-zinc-100
+                   placeholder:text-zinc-500 flex-1 min-w-0 h-6
+                   font-sans transition-all"
         value={val}
         placeholder={`New ${type}…`}
         onChange={(e) => setVal(e.target.value)}
         onBlur={handleSubmit}
         onKeyDown={handleKeyDown}
       />
-      {val.trim() && !isValidNodeName(val.trim()) && (
-        <span className="absolute -bottom-4 left-[22px] text-[10px] text-red-300">Use a valid file or folder name.</span>
-      )}
     </div>
   );
 };
 
 /* ══════════════════════════════════════════════════════
-   TREE NODE — Recursive, pill-style rows with guides
+   TREE NODE — Recursive, pill-style rows with context menu
    ══════════════════════════════════════════════════════ */
 const TreeNode = ({
-  node, level, props
+  node, level, props, onContextMenu
 }: {
   node: FileNode; level: number; props: FileExplorerProps;
+  onContextMenu: (e: React.MouseEvent, node: FileNode) => void;
 }) => {
   const [isOpen, setIsOpen] = useState(true);
-
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(node.name);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -165,8 +172,9 @@ const TreeNode = ({
   const isActive = props.activePath === node.path;
   const isSelectedCtx = props.selectedPath === node.path;
   const isFolder = node.type === 'folder';
+  const isRequiredFile = props.requiredFiles?.includes(node.name) || props.requiredFiles?.includes(node.path);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (props.creatingNode && props.creatingNode.path.startsWith(node.path + '/') && isFolder) {
       setTimeout(() => setIsOpen(true), 0);
     }
@@ -201,6 +209,13 @@ const TreeNode = ({
     else props.onSelect(node.path);
   };
 
+  const handleRightClick = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    props.setSelectedPath(node.path);
+    onContextMenu(e, node);
+  };
+
   const handleDragStart = (e: React.DragEvent) => {
     e.stopPropagation();
     e.dataTransfer.setData('text/plain', node.path);
@@ -229,34 +244,29 @@ const TreeNode = ({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
+        onContextMenu={handleRightClick}
         className={`
           relative flex items-center justify-between group
-          h-9 cursor-pointer select-none
-          rounded-lg mx-2 mb-1
-          transition-all duration-150 ease-out
+          h-6.5 cursor-pointer select-none
+          px-2 py-0.5
+          transition-colors duration-100 ease-out
           ${isActive
-            ? 'bg-sky-500/10 text-sky-100 border border-sky-500/20 shadow-[0_10px_30px_rgba(14,165,233,0.08)]'
+            ? 'bg-sky-500/20 text-white font-medium'
             : isDragOver
-              ? 'bg-sky-500/16 ring-1 ring-sky-400/80 text-white'
+              ? 'bg-sky-500/25 ring-1 ring-sky-400 text-white'
               : isSelectedCtx && !isActive
-                ? 'bg-white/[0.03] text-zinc-200'
+                ? 'bg-white/[0.04] text-zinc-200'
                 : 'text-zinc-400'
           }
-          ${!isActive && !isDragOver ? 'hover:bg-white/[0.04] hover:text-white' : ''}
+          ${!isActive && !isDragOver ? 'hover:bg-white/[0.04] hover:text-zinc-200' : ''}
         `}
-        style={{ paddingLeft: `${level * 18 + 10}px`, paddingRight: '8px' }}
+        style={{ paddingLeft: `${level * 16 + 8}px`, paddingRight: '8px' }}
         onClick={handleNodeClick}
       >
-        {/* Indent guide lines */}
         <IndentGuides level={level} />
-
-        {isActive && (
-          <span className="absolute left-0 top-[7px] bottom-[7px] w-[2px] rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.8)]" />
-        )}
 
         {/* Left: chevron + icon + label */}
         <div className="flex items-center gap-2 min-w-0 overflow-hidden flex-1">
-          {/* Chevron */}
           {isFolder ? (
             <ChevronRight
               size={13}
@@ -268,16 +278,14 @@ const TreeNode = ({
             <span className="w-3 shrink-0" />
           )}
 
-          {/* Icon */}
           {isFolder ? <FolderSvg isOpen={isOpen} /> : getFileIcon(node.name)}
 
-          {/* Name */}
           {isRenaming ? (
-              <input
+            <input
               autoFocus
-              className="bg-[#111827] border border-white/[0.08] focus:border-sky-400/80 focus:shadow-[0_0_0_1px_rgba(56,189,248,0.2)]
-                         rounded-md px-2.5 outline-none text-sm text-zinc-100 flex-1
-                         min-w-0 h-7 font-[Inter,system-ui,sans-serif] transition-all"
+              className="bg-[#111827] border border-sky-400/80 focus:ring-1 focus:ring-sky-400
+                         rounded px-1.5 outline-none text-xs text-zinc-100 flex-1
+                         min-w-0 h-5 font-sans transition-all"
               value={renameValue}
               onChange={(e) => setRenameValue(e.target.value)}
               onBlur={handleRenameSubmit}
@@ -285,58 +293,60 @@ const TreeNode = ({
               onClick={(e) => e.stopPropagation()}
             />
           ) : (
-            <span className={`truncate text-sm leading-none
-              ${isActive ? 'font-medium' : 'font-normal'}
-            `}>
-              {node.name}
-            </span>
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <span className={`truncate text-xs leading-none select-none
+                ${isActive ? 'text-white font-medium' : 'text-zinc-300 font-normal'}
+              `}>
+                {node.name}
+              </span>
+              {isRequiredFile && !isFolder && (
+                <span className="text-[9px] rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 px-1 py-0.2 font-mono">
+                  req
+                </span>
+              )}
+            </div>
           )}
         </div>
 
-        {/* Right: hover actions */}
+        {/* Right: hover action quick buttons */}
         {!isRenaming && (
           <div
-            className="flex items-center gap-1 opacity-0 group-hover:opacity-100
-                       transition-opacity duration-100"
+            className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-100"
             onClick={(e) => e.stopPropagation()}
           >
             {isFolder && (
               <>
                 <button
                   title="New File"
-                  className="w-6 h-6 flex items-center justify-center rounded-md
-                             text-zinc-500 hover:text-white hover:bg-white/[0.08] transition-colors"
+                  className="w-5 h-5 flex items-center justify-center rounded text-zinc-500 hover:text-white hover:bg-white/[0.08] transition-colors"
                   onClick={() => props.setCreatingNode({ path: node.path, type: 'file' })}
                 >
-                  <FilePlus size={12} strokeWidth={1.5} />
+                  <FilePlus size={12} />
                 </button>
                 <button
                   title="New Folder"
-                  className="w-6 h-6 flex items-center justify-center rounded-md
-                             text-zinc-500 hover:text-white hover:bg-white/[0.08] transition-colors"
+                  className="w-5 h-5 flex items-center justify-center rounded text-zinc-500 hover:text-white hover:bg-white/[0.08] transition-colors"
                   onClick={() => props.setCreatingNode({ path: node.path, type: 'folder' })}
                 >
-                  <FolderPlus size={12} strokeWidth={1.5} />
+                  <FolderPlus size={12} />
                 </button>
               </>
             )}
             <button
               title="Rename"
-              className="w-6 h-6 flex items-center justify-center rounded-md
-                         text-zinc-500 hover:text-white hover:bg-white/[0.08] transition-colors"
+              className="w-5 h-5 flex items-center justify-center rounded text-zinc-500 hover:text-white hover:bg-white/[0.08] transition-colors"
               onClick={() => setIsRenaming(true)}
             >
-              <Edit2 size={12} strokeWidth={1.5} />
+              <Edit2 size={12} />
             </button>
             <button
               title="Delete"
-              className="w-6 h-6 flex items-center justify-center rounded-md
-                         text-zinc-500 hover:text-red-300 hover:bg-red-500/10 transition-colors"
+              className="w-5 h-5 flex items-center justify-center rounded text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-colors"
               onClick={() => {
                 if (confirm(`Delete "${node.name}"?`)) props.onDelete(node.path);
               }}
             >
-              <Trash2 size={12} strokeWidth={1.5} />
+              <Trash2 size={12} />
             </button>
           </div>
         )}
@@ -364,7 +374,7 @@ const TreeNode = ({
             />
           )}
           {node.children?.map((child, i) => (
-            <TreeNode key={child.path || i} node={child} level={level + 1} props={props} />
+            <TreeNode key={child.path || i} node={child} level={level + 1} props={props} onContextMenu={onContextMenu} />
           ))}
         </div>
       )}
@@ -373,9 +383,25 @@ const TreeNode = ({
 };
 
 /* ══════════════════════════════════════════════════════
-   FILE EXPLORER — Root container
+   FILE EXPLORER — Root container with Context Menu
    ══════════════════════════════════════════════════════ */
 export default function FileExplorer(props: FileExplorerProps) {
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  useEffect(() => {
+    const handleGlobalClick = () => setContextMenu(null);
+    window.addEventListener('click', handleGlobalClick);
+    return () => window.removeEventListener('click', handleGlobalClick);
+  }, []);
+
+  const handleContextMenu = (e: React.MouseEvent, node: FileNode | null) => {
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      node,
+    });
+  };
+
   const handleCreateRoot = (val: string) => {
     if (props.creatingNode?.type === 'file') props.onCreateFile('', val);
     else if (props.creatingNode?.type === 'folder') props.onCreateFolder('', val);
@@ -395,51 +421,22 @@ export default function FileExplorer(props: FileExplorerProps) {
 
   return (
     <div
-      className="flex flex-col h-full overflow-hidden select-none
-                 font-[Inter,system-ui,sans-serif]"
+      className="flex flex-col h-full overflow-hidden select-none font-sans relative"
       onDragOver={handleRootDragOver}
       onDrop={handleRootDrop}
       onClick={() => props.setSelectedPath('')}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        handleContextMenu(e, null);
+      }}
     >
       <div className="flex-1 overflow-y-auto py-1">
         {props.errorMessage && (
-          <div className="mx-2 mb-2 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
+          <div className="mx-2 mb-2 rounded border border-red-500/20 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-200">
             {props.errorMessage}
           </div>
         )}
-        <div className="mx-2 mb-3 rounded-2xl border border-white/[0.06] bg-white/[0.025] p-2 shadow-[0_10px_30px_rgba(0,0,0,0.12)]">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500">Create</p>
-              <p className="mt-1 text-[11px] text-zinc-400">Start with a clean file or folder.</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onCreateFromRoot('file');
-                }}
-                className="inline-flex h-9 items-center gap-2 rounded-xl border border-white/[0.08] bg-[#111827] px-3 text-xs font-medium text-zinc-100 transition-all hover:border-sky-400/40 hover:bg-[#162033] hover:text-white active:scale-[0.98]"
-              >
-                <FilePlus size={14} className="text-sky-400" />
-                New File
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onCreateFromRoot('folder');
-                }}
-                className="inline-flex h-9 items-center gap-2 rounded-xl border border-white/[0.08] bg-[#111827] px-3 text-xs font-medium text-zinc-100 transition-all hover:border-emerald-400/40 hover:bg-[#152226] hover:text-white active:scale-[0.98]"
-              >
-                <FolderPlus size={14} className="text-emerald-400" />
-                New Folder
-              </button>
-            </div>
-          </div>
-        </div>
-        {/* Root create input */}
+
         {props.creatingNode?.path === '' && (
           <CreateInput
             level={0}
@@ -450,22 +447,107 @@ export default function FileExplorer(props: FileExplorerProps) {
         )}
 
         {props.tree.length === 0 && !props.creatingNode ? (
-          <div className="flex flex-col items-center justify-center px-6 py-20 text-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-white/[0.03] border border-white/[0.06]
-                            flex items-center justify-center">
-              <Code2 size={18} strokeWidth={1.2} className="text-zinc-500" />
+          <div className="flex flex-col items-center justify-center px-6 py-16 text-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-white/[0.03] border border-white/[0.06] flex items-center justify-center">
+              <Code2 size={18} className="text-zinc-500" />
             </div>
             <div>
-              <p className="text-[13px] text-zinc-300 font-medium">No files yet</p>
+              <p className="text-xs text-zinc-300 font-medium">No files in workspace</p>
               <p className="text-[11px] text-zinc-500 mt-1">Create a file or folder to start building.</p>
             </div>
           </div>
         ) : (
           props.tree.map((node, i) => (
-            <TreeNode key={node.path || i} node={node} level={0} props={props} />
+            <TreeNode key={node.path || i} node={node} level={0} props={props} onContextMenu={handleContextMenu} />
           ))
         )}
       </div>
+
+      {/* ── IDE RIGHT-CLICK CONTEXT MENU ── */}
+      {contextMenu && (
+        <div
+          className="fixed z-50 min-w-[160px] bg-[#0f172a] border border-white/10 rounded-lg shadow-2xl py-1 text-xs text-zinc-200 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-100 font-mono"
+          style={{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {contextMenu.node?.type === 'file' && (
+            <>
+              <button
+                onClick={() => {
+                  props.onSelect(contextMenu.node!.path);
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-sky-500/20 hover:text-white transition-colors text-left"
+              >
+                <ExternalLink size={12} className="text-sky-400" /> Open File
+              </button>
+              <div className="h-px bg-white/[0.08] my-1" />
+            </>
+          )}
+
+          {(!contextMenu.node || contextMenu.node.type === 'folder') && (
+            <>
+              <button
+                onClick={() => {
+                  props.setCreatingNode({ path: contextMenu.node?.path || '', type: 'file' });
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-sky-500/20 hover:text-white transition-colors text-left"
+              >
+                <FilePlus size={12} className="text-emerald-400" /> New File
+              </button>
+              <button
+                onClick={() => {
+                  props.setCreatingNode({ path: contextMenu.node?.path || '', type: 'folder' });
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-sky-500/20 hover:text-white transition-colors text-left"
+              >
+                <FolderPlus size={12} className="text-amber-400" /> New Folder
+              </button>
+              <div className="h-px bg-white/[0.08] my-1" />
+            </>
+          )}
+
+          {contextMenu.node && (
+            <>
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(contextMenu.node!.path);
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-sky-500/20 hover:text-white transition-colors text-left"
+              >
+                <Copy size={12} className="text-zinc-400" /> Copy Path
+              </button>
+              <button
+                onClick={() => {
+                  const newName = prompt('Rename item:', contextMenu.node!.name);
+                  if (newName && newName.trim() && newName.trim() !== contextMenu.node!.name) {
+                    const newPath = contextMenu.node!.path.substring(0, contextMenu.node!.path.lastIndexOf('/') + 1) + newName.trim();
+                    props.onRename(contextMenu.node!.path, newPath);
+                  }
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-sky-500/20 hover:text-white transition-colors text-left"
+              >
+                <Edit2 size={12} className="text-zinc-400" /> Rename
+              </button>
+              <button
+                onClick={() => {
+                  if (confirm(`Delete "${contextMenu.node!.name}"?`)) {
+                    props.onDelete(contextMenu.node!.path);
+                  }
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-red-500/20 hover:text-red-300 transition-colors text-left text-red-400"
+              >
+                <Trash2 size={12} /> Delete
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

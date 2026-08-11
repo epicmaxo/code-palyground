@@ -11,6 +11,8 @@ const { executeCode, LANGUAGE_CONFIG } = require('./docker');
 const { detectLanguage } = require('./language-detector');
 const { warmImages, isDockerAvailable } = require('./image-manager');
 const db = require('./db');
+const { createLaunchToken, verifyLaunchToken, revokeLaunchToken } = require('./launch-engine');
+const { startCleanupDaemon } = require('./cleanup-engine');
 
 const app = express();
 app.use(cors());
@@ -18,10 +20,6 @@ app.use(express.json());
 
 const server = http.createServer(app);
 const wss = new WebSocket.Server({ server, path: '/terminal' });
-
-// API configuration
-const AI_API_KEY = process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || '';
-const isOpenAI = AI_API_KEY.startsWith('sk-');
 
 const TASK_STATUS = {
   RECEIVED: 'received',
@@ -32,15 +30,139 @@ const TASK_STATUS = {
   COMPLETED: 'completed',
 };
 
+const executions = new Map();
+
+// Initialize background VM container resource cleanup daemon
+startCleanupDaemon(executions, 60000);
+
+// ─── Rate Limiting Middleware (Section 82) ─────────────────────────────────
+const rateLimitMap = new Map();
+function rateLimiter(maxRequests = 60, windowMs = 60000) {
+  return (req, res, next) => {
+    const key = req.headers['x-launch-token'] || req.ip;
+    const now = Date.now();
+    let record = rateLimitMap.get(key);
+    if (!record || now - record.startTime > windowMs) {
+      record = { count: 1, startTime: now };
+    } else {
+      record.count += 1;
+    }
+    rateLimitMap.set(key, record);
+
+    if (record.count > maxRequests) {
+      return res.status(429).json({ error: 'Too many requests. Rate limit exceeded.' });
+    }
+    next();
+  };
+}
+
+// ─── Launch Token Authorization Middleware (Section 77 & 80) ───────────────
+function authorizeLaunchToken(req, res, next) {
+  const authHeader = req.headers['authorization'];
+  const launchToken = (authHeader && authHeader.startsWith('Bearer ')) 
+    ? authHeader.slice(7) 
+    : (req.headers['x-launch-token'] || req.query.token || req.body.token);
+
+  if (!launchToken) {
+    return res.status(401).json({ expired: false, error: 'Unauthorized: Launch token missing.' });
+  }
+
+  const verification = verifyLaunchToken(launchToken);
+  if (!verification.valid) {
+    return res.status(401).json({ expired: verification.expired, error: verification.error });
+  }
+
+  const targetWorkspaceId = req.params.id || req.body.workspaceId || req.query.workspaceId;
+  if (targetWorkspaceId && verification.tokenRecord.workspaceId !== targetWorkspaceId) {
+    return res.status(403).json({ expired: false, error: 'Access denied: Workspace mismatch.' });
+  }
+
+  req.launch = verification.tokenRecord;
+  next();
+}
+
+// ─── Unified AI Caller supporting Azure OpenAI, OpenAI & Gemini ──────────────
+async function callAI({ messages, jsonMode = false, systemInstruction = null }) {
+  const azureKey = process.env.AZURE_OPENAI_KEY;
+  const azureEndpoint = process.env.AZURE_OPENAI_ENDPOINT;
+  const azureModel = process.env.AZURE_OPENAI_MODEL || 'gpt-4o';
+  const openAiKey = process.env.OPENAI_API_KEY;
+  const geminiKey = process.env.GEMINI_API_KEY;
+
+  const formattedMessages = systemInstruction 
+    ? [{ role: 'system', content: systemInstruction }, ...messages]
+    : messages;
+
+  if (azureKey && azureEndpoint) {
+    const res = await fetch(azureEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-key': azureKey,
+        'Authorization': `Bearer ${azureKey}`
+      },
+      body: JSON.stringify({
+        model: azureModel,
+        messages: formattedMessages,
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {})
+      })
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error.message || JSON.stringify(data.error));
+    if (data.choices && data.choices[0]?.message?.content) {
+      return data.choices[0].message.content;
+    }
+  }
+
+  if (openAiKey && openAiKey.startsWith('sk-')) {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${openAiKey}`
+      },
+      body: JSON.stringify({
+        model: 'gpt-4o-mini',
+        messages: formattedMessages,
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {})
+      })
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error.message);
+    return data.choices[0].message.content;
+  }
+
+  if (geminiKey) {
+    const { GoogleGenAI } = require('@google/genai');
+    const ai = new GoogleGenAI({ apiKey: geminiKey });
+    const userPrompt = messages.map(m => m.content).join('\n\n');
+    const fullPrompt = systemInstruction ? `${systemInstruction}\n\n${userPrompt}` : userPrompt;
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-pro',
+      contents: fullPrompt,
+      config: jsonMode ? { responseMimeType: 'application/json' } : {}
+    });
+    return response.text;
+  }
+
+  throw new Error('No AI service (Azure OpenAI, OpenAI, or Gemini) is configured on the server.');
+}
+
+function ensureAiConfigured() {
+  if (!process.env.AZURE_OPENAI_KEY && !process.env.OPENAI_API_KEY && !process.env.GEMINI_API_KEY) {
+    const error = new Error('AI service is not configured on the server.');
+    error.statusCode = 503;
+    throw error;
+  }
+}
+
 function sanitizeIdentifier(value, fieldName) {
   if (!value || typeof value !== 'string') {
     throw new Error(`${fieldName} is required`);
   }
-
   if (!/^[a-zA-Z0-9_-]+$/.test(value)) {
     throw new Error(`Invalid ${fieldName}`);
   }
-
   return value;
 }
 
@@ -51,18 +173,58 @@ function parseTaskPayload(body = {}) {
   const userId = sanitizeIdentifier(body.userId || 'anonymous', 'userId');
   const workspaceId = sanitizeIdentifier(body.workspaceId || sessionId, 'workspaceId');
 
+  const title = taskPayload.title || body.title || 'New Task';
+  const description = taskPayload.description || body.description || '';
+  const criteria = Array.isArray(taskPayload.requirements)
+    ? taskPayload.requirements.join('\n')
+    : taskPayload.criteria || body.criteria || '';
+
+  const specification = {
+    taskId,
+    sessionId,
+    userId,
+    workspaceId,
+    title,
+    description,
+    difficulty: taskPayload.difficulty || 'intermediate',
+    language: taskPayload.language || 'html',
+    initialFiles: Array.isArray(body.initialFiles) ? body.initialFiles : [],
+    requiredFiles: Array.isArray(taskPayload.requiredFiles) ? taskPayload.requiredFiles : ['index.html', 'styles.css'],
+    allowedFiles: Array.isArray(taskPayload.allowedFiles) ? taskPayload.allowedFiles : ['index.html', 'styles.css', 'script.js'],
+    expectedFunctionality: Array.isArray(taskPayload.expectedFunctionality)
+      ? taskPayload.expectedFunctionality
+      : ['Login form exists', 'Email field exists', 'Password field exists', 'Submit button exists'],
+    requiredConcepts: Array.isArray(taskPayload.requiredConcepts) ? taskPayload.requiredConcepts : ['HTML Forms', 'CSS Styling'],
+    constraints: Array.isArray(taskPayload.constraints) ? taskPayload.constraints : ['Do not use external libraries'],
+    inputSpecification: taskPayload.inputSpecification || 'User enters email and password into form inputs.',
+    outputSpecification: taskPayload.outputSpecification || 'Rendered login interface matching functional requirements.',
+    testCases: Array.isArray(taskPayload.testCases) ? taskPayload.testCases : [
+      { type: 'file_exists', target: 'index.html' },
+      { type: 'file_exists', target: 'styles.css' },
+      { type: 'html_selector', target: 'index.html', selector: 'form' },
+      { type: 'html_selector', target: 'index.html', selector: 'email' },
+      { type: 'html_selector', target: 'index.html', selector: 'password' },
+      { type: 'html_selector', target: 'index.html', selector: 'submit' },
+    ],
+    gradingCriteria: Array.isArray(taskPayload.gradingCriteria)
+      ? taskPayload.gradingCriteria
+      : ['Required files exist', 'Valid HTML form structure', 'Required form controls present'],
+    submissionRequirements: Array.isArray(taskPayload.submissionRequirements)
+      ? taskPayload.submissionRequirements
+      : ['Submission must contain valid index.html and styles.css']
+  };
+
   return {
     taskId,
     sessionId,
     userId,
     workspaceId,
-    title: taskPayload.title || body.title || 'New Task',
-    description: taskPayload.description || body.description || '',
-    criteria: Array.isArray(taskPayload.requirements)
-      ? taskPayload.requirements.join('\n')
-      : taskPayload.criteria || body.criteria || '',
+    title,
+    description,
+    criteria,
     requirements: Array.isArray(taskPayload.requirements) ? taskPayload.requirements : [],
-    initialFiles: Array.isArray(body.initialFiles) ? body.initialFiles : [],
+    initialFiles: specification.initialFiles,
+    specification
   };
 }
 
@@ -77,7 +239,8 @@ function getTaskSessionBySessionId(sessionId) {
 }
 
 function persistTaskAndSession(taskRecord) {
-  const insertTask = db.prepare('INSERT INTO tasks (id, workspaceId, sessionId, userId, title, description, criteria, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  const specJson = JSON.stringify(taskRecord.specification || {});
+  const insertTask = db.prepare('INSERT INTO tasks (id, workspaceId, sessionId, userId, title, description, criteria, status, specification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
   insertTask.run(
     taskRecord.taskId,
     taskRecord.workspaceId,
@@ -86,7 +249,8 @@ function persistTaskAndSession(taskRecord) {
     taskRecord.title,
     taskRecord.description,
     taskRecord.criteria,
-    TASK_STATUS.ACTIVE
+    TASK_STATUS.ACTIVE,
+    specJson
   );
 
   const insertSession = db.prepare('INSERT INTO task_sessions (sessionId, taskId, userId, workspaceId, status) VALUES (?, ?, ?, ?, ?)');
@@ -108,9 +272,11 @@ function updateTaskLifecycle(taskId, sessionId, status) {
 }
 
 function buildTaskResponse(task, session) {
-  if (!task || !session) {
-    return null;
-  }
+  if (!task || !session) return null;
+  let spec = null;
+  try {
+    if (task.specification) spec = JSON.parse(task.specification);
+  } catch {}
 
   return {
     id: task.id,
@@ -121,26 +287,11 @@ function buildTaskResponse(task, session) {
     description: task.description,
     criteria: task.criteria,
     status: session.status,
-    requirements: task.criteria
-      .split(/\r?\n/)
-      .map(item => item.trim())
-      .filter(Boolean),
+    specification: spec,
+    requirements: task.criteria.split(/\r?\n/).map(item => item.trim()).filter(Boolean),
   };
 }
 
-function ensureAiConfigured() {
-  if (!AI_API_KEY) {
-    const error = new Error('AI service is not configured on the server.');
-    error.statusCode = 503;
-    throw error;
-  }
-}
-
-const executions = new Map();
-
-// ─── Background Image Pre-warm ───────────────────────────────────────────────
-// Pull the most common language images in the background after server start.
-// This makes first-run execution instant for Python, Node, GCC users.
 (async () => {
   try {
     const available = await isDockerAvailable();
@@ -148,7 +299,7 @@ const executions = new Map();
       console.warn('[Server] Docker daemon not reachable. Code execution will fail until Docker is started.');
       return;
     }
-    console.log('[Server] Docker available. Starting background image pre-warm (priority 1-2)...');
+    console.log('[Server] Docker available. Starting background image pre-warm...');
     const configs = Object.values(LANGUAGE_CONFIG);
     warmImages(configs, 2).catch(err => console.warn('[Server] Pre-warm error:', err.message));
   } catch (e) {
@@ -158,20 +309,38 @@ const executions = new Map();
 
 const MAX_CONCURRENT_EXECUTIONS = parseInt(process.env.MAX_CONCURRENT_EXECUTIONS || '50', 10);
 
+// ─── WebSocket Terminal Server with Session Token Auto-Disconnect (Section 81) ─
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
+  const launchToken = url.searchParams.get('token');
   const workspaceId = url.searchParams.get('workspaceId');
-  // language can be omitted — auto-detection will kick in
   const language = url.searchParams.get('language') || null;
   const filename  = url.searchParams.get('filename');
   const interactive = url.searchParams.get('interactive') === 'true';
 
-  // Use a unique connection key so multiple tabs don't stomp each other
-  const connId = `${workspaceId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  if (!launchToken) {
+    ws.send('\x1b[31m[System] Access denied: Launch token required.\x1b[0m\r\n');
+    ws.close(4001, 'Unauthorized');
+    return;
+  }
 
+  const verification = verifyLaunchToken(launchToken);
+  if (!verification.valid) {
+    ws.send(`\x1b[31m[System] ${verification.error}\x1b[0m\r\n`);
+    ws.close(4001, 'Session Expired');
+    return;
+  }
+
+  const tokenRecord = verification.tokenRecord;
+  if (workspaceId && tokenRecord.workspaceId !== workspaceId) {
+    ws.send('\x1b[31m[System] Access denied: Workspace mismatch.\x1b[0m\r\n');
+    ws.close(4001, 'Unauthorized');
+    return;
+  }
+
+  const connId = `${launchToken}|${tokenRecord.workspaceId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   let workspaceDir;
 
-  // Rate Limiting / Max Concurrency
   if (executions.size >= MAX_CONCURRENT_EXECUTIONS) {
     ws.send('\x1b[31m[System] Server is currently at maximum capacity. Please try again later.\x1b[0m\r\n');
     ws.close(1013, 'Try Again Later');
@@ -179,7 +348,7 @@ wss.on('connection', (ws, req) => {
   }
 
   try {
-    workspaceDir = ensureWorkspace(workspaceId);
+    workspaceDir = ensureWorkspace(tokenRecord.workspaceId);
   } catch (error) {
     ws.send(`\x1b[31m[System] ${error.message}\x1b[0m\r\n`);
     ws.close(1008, 'Workspace Required');
@@ -196,7 +365,6 @@ wss.on('connection', (ws, req) => {
     }
   }
 
-  // Read file content to improve language auto-detection accuracy
   let fileContent = '';
   try {
     const filePath = interactive ? workspaceDir : path.join(workspaceDir, filename);
@@ -205,50 +373,117 @@ wss.on('connection', (ws, req) => {
     }
   } catch (e) {}
 
-    const execution = executeCode(workspaceDir, language, filename || '', ws, fileContent, interactive);
+  const execution = executeCode(workspaceDir, language, filename || '', ws, fileContent, interactive);
   executions.set(connId, execution);
+
+  // Auto-disconnect WebSocket and terminate execution when session expires
+  const remainingMs = Math.max(1000, verification.remainingSeconds * 1000);
+  const expirationTimer = setTimeout(() => {
+    try {
+      ws.send('\r\n\x1b[31m[System] CodePlay session expired. Connection closed & resources released.\x1b[0m\r\n');
+      if (execution && typeof execution.kill === 'function') execution.kill();
+      executions.delete(connId);
+      ws.close(4001, 'Session Expired');
+    } catch (e) {}
+  }, remainingMs);
 
   ws.on('message', (raw) => {
     try {
       const msg = JSON.parse(raw.toString());
       const exec = executions.get(connId);
       if (!exec) return;
-
-      if (msg.type === 'input') {
-        exec.write(msg.data);
-      } else if (msg.type === 'resize') {
-        exec.resize(msg.cols, msg.rows);
-      }
+      if (msg.type === 'input') exec.write(msg.data);
+      else if (msg.type === 'resize') exec.resize(msg.cols, msg.rows);
     } catch (e) {
-      // Plain raw keystroke fallback
       const exec = executions.get(connId);
       if (exec) exec.write(raw.toString());
     }
   });
 
   ws.on('close', () => {
+    clearTimeout(expirationTimer);
     const exec = executions.get(connId);
-    if (exec) {
-      exec.kill();
-      executions.delete(connId);
-    }
+    if (exec) { exec.kill(); executions.delete(connId); }
   });
-
   ws.on('error', () => {
+    clearTimeout(expirationTimer);
     const exec = executions.get(connId);
-    if (exec) {
-      exec.kill();
-      executions.delete(connId);
-    }
+    if (exec) { exec.kill(); executions.delete(connId); }
   });
 });
 
-// ─── Health Check ────────────────────────────────────────────────────────────
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', uptime: process.uptime(), ts: Date.now() });
 });
 
-app.post('/api/workspaces', (req, res) => {
+// ─── LAUNCH TOKEN API ENDPOINTS (Sections 70–72, 77–79) ────────────────────
+app.post('/api/launch', rateLimiter(30), (req, res) => {
+  try {
+    const { taskId, userId, workspaceId, parentSessionId, expiresInMinutes } = req.body;
+
+    let targetWorkspaceId = workspaceId;
+    let targetTaskId = taskId || `task_${Date.now()}`;
+    let targetUserId = userId || `user_${Date.now()}`;
+
+    if (!targetWorkspaceId) {
+      const ws = createWorkspace();
+      targetWorkspaceId = ws.id;
+    }
+
+    const launchData = createLaunchToken({
+      taskId: targetTaskId,
+      userId: targetUserId,
+      workspaceId: targetWorkspaceId,
+      parentSessionId,
+      expiresInMinutes,
+    });
+
+    res.json(launchData);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get('/api/launch/:token', rateLimiter(120), (req, res) => {
+  try {
+    const verification = verifyLaunchToken(req.params.token);
+    if (!verification.valid) {
+      return res.status(401).json({
+        expired: verification.expired,
+        error: verification.error,
+      });
+    }
+
+    const rec = verification.tokenRecord;
+    const task = getTaskByWorkspaceId(rec.workspaceId);
+    const session = getTaskSessionBySessionId(rec.parentSessionId);
+
+    res.json({
+      valid: true,
+      token: rec.token,
+      workspaceId: rec.workspaceId,
+      taskId: rec.taskId,
+      userId: rec.userId,
+      parentSessionId: rec.parentSessionId,
+      expiresAt: rec.expiresAt,
+      remainingSeconds: verification.remainingSeconds,
+      task: task ? buildTaskResponse(task, session) : null,
+    });
+  } catch (error) {
+    res.status(400).json({ valid: false, error: 'Invalid launch token format.' });
+  }
+});
+
+app.post('/api/launch/:token/revoke', rateLimiter(20), (req, res) => {
+  try {
+    revokeLaunchToken(req.params.token);
+    res.json({ success: true, message: 'Launch token revoked.' });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.post('/api/workspaces', rateLimiter(20), (req, res) => {
   try {
     const ws = createWorkspace(req.body?.id);
     res.json(ws);
@@ -257,21 +492,18 @@ app.post('/api/workspaces', (req, res) => {
   }
 });
 
-app.get('/api/workspaces/:id', (req, res) => {
+app.get('/api/workspaces/:id', authorizeLaunchToken, (req, res) => {
   try {
     const exists = workspaceExists(req.params.id);
-    if (!exists) {
-      return res.status(404).json({ error: 'Workspace not found' });
-    }
+    if (!exists) return res.status(404).json({ error: 'Workspace not found' });
     res.json({ id: req.params.id, exists: true });
   } catch (error) {
     res.status(400).json({ error: error.message });
   }
 });
 
-// ─── Task API (SQLite Integration) ──────────────────────────────────────────
-
-app.post('/api/tasks', (req, res) => {
+// ─── Task API ─────────────────────────────────────────────────────────────
+app.post('/api/tasks', rateLimiter(30), (req, res) => {
   try {
     const payload = parseTaskPayload(req.body);
     createWorkspace(payload.workspaceId);
@@ -288,7 +520,12 @@ app.post('/api/tasks', (req, res) => {
 
     persistTaskAndSession(payload);
 
-    const playgroundUrl = `${req.protocol}://${req.get('host')}/?workspaceId=${payload.workspaceId}&taskId=${payload.taskId}&sessionId=${payload.sessionId}&userId=${payload.userId}`;
+    const launchData = createLaunchToken({
+      taskId: payload.taskId,
+      userId: payload.userId,
+      workspaceId: payload.workspaceId,
+      parentSessionId: payload.sessionId,
+    });
     
     res.json({
       taskId: payload.taskId,
@@ -296,7 +533,9 @@ app.post('/api/tasks', (req, res) => {
       userId: payload.userId,
       workspaceId: payload.workspaceId,
       status: TASK_STATUS.ACTIVE,
-      url: playgroundUrl,
+      specification: payload.specification,
+      token: launchData.token,
+      url: `${req.protocol}://${req.get('host')}/launch/${launchData.token}`,
       message: 'Task created successfully.'
     });
   } catch (error) {
@@ -304,7 +543,7 @@ app.post('/api/tasks', (req, res) => {
   }
 });
 
-app.get('/api/workspaces/:id/task', (req, res) => {
+app.get('/api/workspaces/:id/task', authorizeLaunchToken, (req, res) => {
   try {
     const task = getTaskByWorkspaceId(req.params.id);
     const requestedSessionId = req.query.sessionId;
@@ -340,9 +579,7 @@ app.get('/api/task-sessions/:sessionId', (req, res) => {
     }
 
     const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
-    if (!task) {
-      return res.status(404).json({ valid: false, error: 'Task not found' });
-    }
+    if (!task) return res.status(404).json({ valid: false, error: 'Task not found' });
 
     res.json({
       valid: true,
@@ -363,7 +600,7 @@ app.get('/api/tasks', (req, res) => {
   }
 });
 
-app.get('/api/workspaces/:id/submissions', (req, res) => {
+app.get('/api/workspaces/:id/submissions', authorizeLaunchToken, (req, res) => {
   try {
     const submissions = getSubmissions(req.params.id);
     res.json(submissions);
@@ -372,41 +609,34 @@ app.get('/api/workspaces/:id/submissions', (req, res) => {
   }
 });
 
-// GET File Tree
-app.get('/api/workspaces/:id/tree', (req, res) => {
+app.get('/api/workspaces/:id/tree', authorizeLaunchToken, (req, res) => {
   try {
-    const tree = getTree(req.params.id);
-    res.json(tree);
+    res.json(getTree(req.params.id));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
-// GET Search Files
-app.get('/api/workspaces/:id/search', (req, res) => {
+app.get('/api/workspaces/:id/search', authorizeLaunchToken, (req, res) => {
   try {
     const q = req.query.q;
     if (!q) return res.json([]);
-    const results = searchFiles(req.params.id, q);
-    res.json(results);
+    res.json(searchFiles(req.params.id, q));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
-// GET File Content
-app.get('/api/workspaces/:id/files', (req, res) => {
+app.get('/api/workspaces/:id/files', authorizeLaunchToken, (req, res) => {
   try {
     if (!req.query.path) return res.status(400).json({ error: 'path required' });
-    const content = readFileContent(req.params.id, req.query.path);
-    res.json({ content });
+    res.json({ content: readFileContent(req.params.id, req.query.path) });
   } catch (error) {
     res.status(400).json({ error: error.message });
   }
 });
 
-// Create/Update File
-app.post('/api/workspaces/:id/files', (req, res) => {
+app.post('/api/workspaces/:id/files', authorizeLaunchToken, (req, res) => {
   const { id } = req.params;
   const { filename, content } = req.body;
   if (!filename || content === undefined) return res.status(400).json({ error: 'filename and content required' });
@@ -418,8 +648,7 @@ app.post('/api/workspaces/:id/files', (req, res) => {
   }
 });
 
-// Create Folder
-app.post('/api/workspaces/:id/folders', (req, res) => {
+app.post('/api/workspaces/:id/folders', authorizeLaunchToken, (req, res) => {
   try {
     if (!req.body.path) return res.status(400).json({ error: 'path required' });
     createFolder(req.params.id, req.body.path);
@@ -429,8 +658,7 @@ app.post('/api/workspaces/:id/folders', (req, res) => {
   }
 });
 
-// Delete Item
-app.delete('/api/workspaces/:id/files', (req, res) => {
+app.delete('/api/workspaces/:id/files', authorizeLaunchToken, (req, res) => {
   try {
     if (!req.body.path) return res.status(400).json({ error: 'path required' });
     deleteItem(req.params.id, req.body.path);
@@ -440,8 +668,7 @@ app.delete('/api/workspaces/:id/files', (req, res) => {
   }
 });
 
-// Rename Item
-app.put('/api/workspaces/:id/rename', (req, res) => {
+app.put('/api/workspaces/:id/rename', authorizeLaunchToken, (req, res) => {
   try {
     if (!req.body.oldPath || !req.body.newPath) return res.status(400).json({ error: 'oldPath and newPath required' });
     renameItem(req.params.id, req.body.oldPath, req.body.newPath);
@@ -451,46 +678,66 @@ app.put('/api/workspaces/:id/rename', (req, res) => {
   }
 });
 
-// Headless Execution Endpoint via cURL
-app.post('/api/execute', async (req, res) => {
-  const { language, code } = req.body;
-  if (!language || !code) return res.status(400).json({ error: 'language and code required' });
-
-  try {
-    const { createWorkspace, saveFile } = require('./workspace');
-    const { LANGUAGE_CONFIG } = require('./language-detector');
-    const { exec } = require('child_process');
-    const util = require('util');
-    const execPromise = util.promisify(exec);
-    const path = require('path');
-
-    const config = LANGUAGE_CONFIG[language] || LANGUAGE_CONFIG.python;
-    
-    // Create temp workspace and file
-    const ws = createWorkspace();
-    const exts = { python: 'py', javascript: 'js', cpp: 'cpp', c: 'c', go: 'go', rust: 'rs', bash: 'sh' };
-    const ext = exts[language] || 'txt';
-    const filename = `script.${ext}`;
-    saveFile(ws.id, filename, code);
-
-    // Build the simple docker run command
-    const HOST_WORKSPACES_DIR = process.env.HOST_WORKSPACES_DIR || path.join(__dirname, 'workspaces');
-    const hostDir = path.join(HOST_WORKSPACES_DIR, ws.id);
-    const containerName = `headless-${ws.id}`;
-    
-    const WORKDIR = '/app/workspace';
-    let dockerCmd = `docker run --rm --name ${containerName} --network none --memory 512m --cpus 1.0 -v "${hostDir}:${WORKDIR}" -w ${WORKDIR} ${config.image} sh -c "${config.cmd(filename)}"`;
-    
-    // Execute docker headlessly
-    const { stdout, stderr } = await execPromise(dockerCmd, { timeout: 30000 });
-    
-    res.json({ success: true, language, stdout, stderr });
-  } catch (err) {
-    res.status(500).json({ error: err.message, stdout: err.stdout, stderr: err.stderr });
+// ─── Layered Deterministic Checks Helper (Section 35) ─────────────────────
+function runLayeredDeterministicChecks(spec, allFiles) {
+  const fileMap = {};
+  for (const f of allFiles) {
+    fileMap[f.path] = f.content || '';
   }
-});
 
-app.post('/api/submit', async (req, res) => {
+  const requiredFiles = spec.requiredFiles || ['index.html', 'styles.css'];
+  const testCases = spec.testCases || [];
+
+  const requiredFilesDetails = requiredFiles.map(reqFile => {
+    const exists = fileMap[reqFile] !== undefined;
+    return { file: reqFile, passed: exists, message: exists ? `Required file "${reqFile}" exists.` : `Missing required file "${reqFile}".` };
+  });
+
+  const allRequiredExist = requiredFilesDetails.every(d => d.passed);
+
+  let testPassedCount = 0;
+  const testDetails = testCases.map(tc => {
+    if (tc.type === 'file_exists') {
+      const pass = fileMap[tc.target] !== undefined;
+      if (pass) testPassedCount++;
+      return { target: tc.target, passed: pass, message: pass ? `File "${tc.target}" exists.` : `Missing file "${tc.target}".` };
+    } else if (tc.type === 'html_selector') {
+      const content = fileMap[tc.target] || '';
+      const sel = (tc.selector || '').toLowerCase();
+      let pass = false;
+      if (sel === 'form') pass = /<form[\s>]/i.test(content);
+      else if (sel.includes('email')) pass = /<input[^>]*type=["']email["']/i.test(content) || /<input[^>]*name=["']email["']/i.test(content);
+      else if (sel.includes('password')) pass = /<input[^>]*type=["']password["']/i.test(content) || /<input[^>]*name=["']password["']/i.test(content);
+      else if (sel.includes('submit')) pass = /<(button|input)[^>]*(type=["']submit["']|submit)/i.test(content);
+      else pass = new RegExp(`<${sel}[\\s>]`, 'i').test(content);
+
+      if (pass) testPassedCount++;
+      return { target: tc.target, selector: tc.selector, passed: pass, message: pass ? `HTML element "${tc.selector}" found.` : `Missing HTML element "${tc.selector}".` };
+    } else if (tc.type === 'regex_match') {
+      const content = fileMap[tc.target] || '';
+      const pass = new RegExp(tc.pattern || '', 'i').test(content);
+      if (pass) testPassedCount++;
+      return { target: tc.target, passed: pass, message: pass ? `Pattern matched.` : `Pattern not matched.` };
+    }
+    return { target: tc.target, passed: true, message: 'Check passed.' };
+  });
+
+  const totalTests = testCases.length || 1;
+  const testScore = Math.round((testPassedCount / totalTests) * 100);
+  const deterministicScore = allRequiredExist ? testScore : Math.min(30, testScore);
+
+  return {
+    allRequiredExist,
+    requiredFilesDetails,
+    testPassedCount,
+    totalTests,
+    testDetails,
+    deterministicScore
+  };
+}
+
+// ─── SUBMISSION & LAYERED GRADING ENGINE (Section 34, 35, 36) ─────────────
+app.post('/api/submit', authorizeLaunchToken, rateLimiter(30), async (req, res) => {
   const { workspaceId, language, filename, taskId, sessionId, userId } = req.body;
   
   try {
@@ -498,205 +745,194 @@ app.post('/api/submit', async (req, res) => {
     const session = sessionId ? getTaskSessionBySessionId(sessionId) : null;
 
     if (task && session) {
-      if (session.taskId !== task.id) {
-        return res.status(400).json({ error: 'Task/session mismatch.' });
-      }
-
-      if (taskId && task.id !== taskId) {
-        return res.status(400).json({ error: 'Task ID mismatch.' });
-      }
-
-      if (userId && session.userId !== userId) {
-        return res.status(403).json({ error: 'User is not authorized for this task session.' });
-      }
+      if (session.taskId !== task.id) return res.status(400).json({ error: 'Task/session mismatch.' });
+      if (taskId && task.id !== taskId) return res.status(400).json({ error: 'Task ID mismatch.' });
+      if (userId && session.userId !== userId) return res.status(403).json({ error: 'User is not authorized for this task session.' });
 
       updateTaskLifecycle(task.id, session.sessionId, TASK_STATUS.SUBMITTED);
       updateTaskLifecycle(task.id, session.sessionId, TASK_STATUS.GRADING);
     }
 
     const allFiles = getAllFilesContent(workspaceId);
-    let fullWorkspaceCode = "";
-    
+    let fullWorkspaceCode = '';
     for (const file of allFiles) {
       fullWorkspaceCode += `\n--- File: ${file.path} ---\n${file.content}\n`;
     }
 
     if (!fullWorkspaceCode.trim()) {
-      return res.status(400).json({ error: "No code found to review in workspace." });
+      return res.status(400).json({ error: 'No code found to review in workspace.' });
     }
 
-    // Fetch the task requirements for this workspace
-    const evaluationMode = task ? 'task' : 'freeplay';
+    let spec = { requiredFiles: ['index.html', 'styles.css'], testCases: [] };
+    if (task?.specification) {
+      try { spec = JSON.parse(task.specification); } catch {}
+    }
 
-    const taskContext = task ? `
-      ### TASK REQUIREMENTS:
-      Title: ${task.title}
-      Description: ${task.description}
-      Criteria: ${task.criteria}
-    ` : `
-      ### TASK REQUIREMENTS:
-      (No specific task assigned. Evaluate the code based on general software engineering best practices).
-    `;
+    // Layer 1–3: Execute Deterministic Checks
+    const deterministicResults = runLayeredDeterministicChecks(spec, allFiles);
 
     ensureAiConfigured();
 
-    const prompt = `
-      You are an elite, brutally strict AI Code Evaluator. Your job is to evaluate a developer's entire workspace codebase.
-      You must act as a Senior Staff Engineer conducting an aggressive code review.
-      
-      Here is the developer's entire workspace code:
+    // Layer 4: AI Qualitative Evaluation
+    const systemPrompt = `
+      You are CodePlay's Layered AI Grader.
+      Evaluate the student's submission specifically against the provided Task Specification and Deterministic Test Results.
+      Do not guess what the code means if a test check already verified it. Focus your evaluation on functional satisfaction, completeness, architecture, and code quality.
+    `;
+
+    const userPrompt = `
+      ### TASK SPECIFICATION:
+      Title: ${spec.title || task?.title || 'Coding Task'}
+      Description: ${spec.description || task?.description || ''}
+      Required Files: ${JSON.stringify(spec.requiredFiles || [])}
+      Constraints: ${JSON.stringify(spec.constraints || [])}
+
+      ### DETERMINISTIC TEST RESULTS:
+      Required Files Check: ${deterministicResults.allRequiredExist ? 'PASS' : 'FAIL'}
+      Details: ${JSON.stringify(deterministicResults.requiredFilesDetails)}
+      Test Cases Score: ${deterministicResults.testPassedCount} / ${deterministicResults.totalTests} Passed
+
+      ### STUDENT WORKSPACE CODE:
       <workspace_code>
       ${fullWorkspaceCode}
       </workspace_code>
-      
-      ${taskContext}
-      
-      You must deduce what the developer is attempting to build, and evaluate the code specifically against the TASK REQUIREMENTS provided above.
-      
-      ### GRADING RUBRIC (Strictly out of 100):
-      1. CRITICAL FAILURES (Score < 50): 
-         - The code completely ignores the Task Requirements or is entirely broken.
-         - Syntax errors, missing logic, or makes no logical sense.
-      2. POOR/INCOMPLETE (Score 50-69):
-         - The code partially meets the requirements but is extremely messy or incomplete.
-         - Hardcoded values, terrible naming conventions, poor architecture.
-      3. PASSING/GOOD (Score 70-89):
-         - The code fulfills the Task Requirements effectively.
-         - Minor bugs, edge cases unhandled, or minor DRY violations.
-      4. EXCELLENT (Score 90-100):
-         - Production-ready code. Flawless logic perfectly meeting the Task Requirements.
-         - Clean, documented, optimized, follows best practices.
-      
-      ### YOUR TASK:
-      Evaluate the code based on the rubric above. Be brutal but fair. Do not hand out 90+ scores unless the code perfectly matches all Task criteria.
-      
-      Format your response strictly as a JSON object with EXACTLY these fields: 
-      "score": A number from 0 to 100 based on the rubric.
-      "summary": A concise, blunt paragraph summarizing your verdict based on the task requirements.
-      "failedAreas": An array of specific strings detailing exactly what criteria failed or what bugs exist. (Leave empty if perfect).
-      "improvementAreas": An array of specific, actionable strings on how to improve the code.
+
+      Format your response strictly as a JSON object with EXACTLY these fields:
+      "score": A number from 0 to 100 representing qualitative code review score.
+      "summary": A concise paragraph summarizing evaluation verdict.
+      "failedAreas": An array of specific strings detailing failed criteria or bugs.
+      "improvementAreas": An array of actionable improvement suggestions.
     `;
 
-    let aiResult;
+    const rawAiOutput = await callAI({
+      messages: [{ role: 'user', content: userPrompt }],
+      jsonMode: true,
+      systemInstruction: systemPrompt
+    });
 
-    if (isOpenAI) {
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${AI_API_KEY}`
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-mini',
-          messages: [{ role: 'user', content: prompt }],
-          response_format: { type: "json_object" }
-        })
-      });
-      const data = await response.json();
-      if (data.error) throw new Error(data.error.message);
-      aiResult = JSON.parse(data.choices[0].message.content);
-    } else {
-      const { GoogleGenAI } = require('@google/genai');
-      const ai = new GoogleGenAI({ apiKey: AI_API_KEY });
-      const response = await ai.models.generateContent({
-          model: 'gemini-2.5-pro',
-          contents: prompt,
-          config: { responseMimeType: "application/json" }
-      });
-      aiResult = JSON.parse(response.text);
-    }
-    
-    // Save the submission to the history log
-    const savedSubmission = saveSubmission(workspaceId, {
-      ...aiResult,
-      mode: evaluationMode,
+    const aiResult = JSON.parse(rawAiOutput);
+    const finalScore = Math.round((0.5 * deterministicResults.deterministicScore) + (0.5 * (aiResult.score || 0)));
+
+    const failedAreas = [
+      ...deterministicResults.requiredFilesDetails.filter(d => !d.passed).map(d => d.message),
+      ...deterministicResults.testDetails.filter(d => !d.passed).map(d => d.message),
+      ...(aiResult.failedAreas || [])
+    ];
+
+    const evaluationResult = {
+      score: finalScore,
+      summary: aiResult.summary || 'Code evaluated against task specification.',
+      failedAreas,
+      improvementAreas: aiResult.improvementAreas || [],
+      deterministicScore: deterministicResults.deterministicScore,
+      mode: task ? 'task' : 'freeplay',
       taskTitle: task?.title || null,
       taskId: task?.id || null,
       sessionId: session?.sessionId || null,
-      taskStatus: task && session ? ((aiResult.score || 0) >= 70 ? TASK_STATUS.COMPLETED : TASK_STATUS.FAILED) : null,
+      taskStatus: task && session ? (finalScore >= 70 ? TASK_STATUS.COMPLETED : TASK_STATUS.FAILED) : null,
       filename,
       language,
-    });
+    };
+
+    const savedSubmission = saveSubmission(workspaceId, evaluationResult);
 
     if (task && session) {
-      const finalStatus = (aiResult.score || 0) >= 70 ? TASK_STATUS.COMPLETED : TASK_STATUS.FAILED;
-      updateTaskLifecycle(task.id, session.sessionId, finalStatus);
+      updateTaskLifecycle(task.id, session.sessionId, finalScore >= 70 ? TASK_STATUS.COMPLETED : TASK_STATUS.FAILED);
     }
-    
+
     res.json(savedSubmission);
   } catch (error) {
-    try {
-      if (taskId && sessionId) {
-        updateTaskLifecycle(taskId, sessionId, TASK_STATUS.FAILED);
-      }
-    } catch (lifecycleError) {}
-    console.error("AI Evaluation Error:", error);
-    res.status(error.statusCode || 500).json({ error: "AI evaluation failed.", mode: 'system_error', summary: error.statusCode === 503 ? "AI evaluation is not configured on the server." : "Error connecting to AI service.", score: 0 });
+    if (taskId && sessionId) {
+      try { updateTaskLifecycle(taskId, sessionId, TASK_STATUS.FAILED); } catch (e) {}
+    }
+    console.error('AI Evaluation Error:', error);
+    res.status(error.statusCode || 500).json({
+      error: 'AI evaluation failed.',
+      mode: 'system_error',
+      summary: error.statusCode === 503 ? 'AI evaluation is not configured on the server.' : 'Error connecting to AI service.',
+      score: 0
+    });
   }
 });
 
-app.post('/api/chat', async (req, res) => {
+// ─── LEARNING-ONLY AI ASSISTANT & GUARDRAILS (Section 38 - 48) ────────────
+function sanitizeLearningAssistantOutput(text) {
+  const codeBlockRegex = /```[\s\S]*?```/g;
+  let hasSolutionBlock = false;
+
+  const sanitized = text.replace(codeBlockRegex, (block) => {
+    const lines = block.split('\n');
+    if (lines.length > 7 || /function|const|class|def|<body>|<html>/i.test(block)) {
+      hasSolutionBlock = true;
+      return `\n*💡 Hint: Inspect your code structure for the relevant elements/logic instead of copying complete solution code.*\n`;
+    }
+    return block;
+  });
+
+  if (hasSolutionBlock) {
+    return `${sanitized}\n\n*Note: CodePlay AI operates in Learning-Only mode to guide your understanding without providing complete assignment solutions.*`;
+  }
+  return text;
+}
+
+app.post('/api/chat', authorizeLaunchToken, rateLimiter(40), async (req, res) => {
   const { workspaceId, filename, prompt, codeContent } = req.body;
-  
+
   try {
     ensureAiConfigured();
+    const task = workspaceId ? getTaskByWorkspaceId(workspaceId) : null;
 
-    const systemPrompt = `
-      You are an expert AI pair programmer.
-      The user is asking a question or requesting a change.
-      
+    const systemInstruction = `
+      You are the official CodePlay AI Learning Assistant.
+      HARD PRODUCT CONSTRAINT: You are a learning assistant, NOT a code generator or copilot.
+      Your purpose is to help the student understand concepts and solve problems themselves.
+
+      TASK_MODE = LEARNING_ONLY
+
+      RULES:
+      1. NEVER write or provide complete assignment solutions, full function implementations, or copy-paste ready code.
+      2. Provide progressive hints:
+         - Level 1: Conceptual hint
+         - Level 2: Targeted hint
+         - Level 3: Debugging question
+         - Level 4: Small concept explanation
+      3. If the user asks "Just write the code for me" or "Give me the solution", REFUSE POLITELY:
+         "I can't write the solution for an active CodePlay task, but I can help you build it yourself. Let's start by identifying what inputs you need."
+      4. Inspect the student's code and point out where to look without providing the replacement code block.
+
       Current File: ${filename || 'None'}
+      Current Task: ${task ? task.title : 'Freeplay Coding'}
+    `;
+
+    const userMessage = `
       Current Code:
       \`\`\`
       ${codeContent || 'No code provided.'}
       \`\`\`
-      
-      Respond directly to the user's prompt. Provide code snippets where helpful. Format your response in Markdown.
+
+      User Question: ${prompt}
     `;
 
-    let replyText = "";
+    const rawReply = await callAI({
+      messages: [{ role: 'user', content: userMessage }],
+      systemInstruction
+    });
 
-    if (isOpenAI) {
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${AI_API_KEY}`
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-mini',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: prompt }
-          ]
-        })
-      });
-      const data = await response.json();
-      if (data.error) throw new Error(data.error.message);
-      replyText = data.choices[0].message.content;
-    } else {
-      const { GoogleGenAI } = require('@google/genai');
-      const ai = new GoogleGenAI({ apiKey: AI_API_KEY });
-      const chat = ai.chats.create({
-        model: 'gemini-2.5-pro',
-        config: { systemInstruction: systemPrompt }
-      });
-      const result = await chat.sendMessage({ message: prompt });
-      replyText = result.text;
-    }
-    
-    res.json({ response: replyText });
+    const safeReply = sanitizeLearningAssistantOutput(rawReply);
+    res.json({ response: safeReply });
   } catch (error) {
-    console.error("AI Chat Error:", error);
-    res.status(error.statusCode || 500).json({ error: "AI chat failed.", response: error.statusCode === 503 ? "AI chat is not configured on the server." : "Error connecting to AI service." });
+    console.error('AI Chat Error:', error);
+    res.status(error.statusCode || 500).json({
+      error: 'AI chat failed.',
+      response: error.statusCode === 503 ? 'AI chat is not configured on the server.' : 'Error connecting to AI service.'
+    });
   }
 });
 
 const { validateCode } = require('./validator');
 
-app.post('/api/validate', async (req, res) => {
+app.post('/api/validate', authorizeLaunchToken, rateLimiter(60), async (req, res) => {
   const { workspaceId, filename } = req.body;
-  // language is optional — validator auto-detects from filename extension
   let { language } = req.body;
   if (!workspaceId || !filename) return res.status(400).json({ error: 'workspaceId and filename required' });
 
@@ -707,12 +943,11 @@ app.post('/api/validate', async (req, res) => {
     return res.status(400).json({ error: error.message });
   }
 
-  // Auto-detect if not provided
   if (!language) {
     const detection = detectLanguage(filename);
     language = detection.language;
   }
-  
+
   const workspaceDir = path.join(WORKSPACE_DIR, workspaceId);
   try {
     const errors = await validateCode(workspaceDir, language, filename);
@@ -722,8 +957,6 @@ app.post('/api/validate', async (req, res) => {
   }
 });
 
-// ─── Languages API ─────────────────────────────────────────────────────────
-// Returns list of all supported languages with their Docker images
 app.get('/api/languages', (req, res) => {
   const langs = Object.entries(LANGUAGE_CONFIG).map(([key, cfg]) => ({
     key,
@@ -734,12 +967,10 @@ app.get('/api/languages', (req, res) => {
   res.json(langs);
 });
 
-// Returns list of available Docker images locally
 app.get('/api/images', async (req, res) => {
   try {
     const { listLocalImages } = require('./image-manager');
-    const images = await listLocalImages();
-    res.json(images);
+    res.json(await listLocalImages());
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

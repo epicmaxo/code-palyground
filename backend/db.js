@@ -5,7 +5,8 @@ const dbPath = path.join(__dirname, 'data.json');
 
 const initialData = () => ({
   tasks: [],
-  taskSessions: []
+  taskSessions: [],
+  launchTokens: []
 });
 
 class MockDB {
@@ -25,6 +26,7 @@ class MockDB {
       this.data = {
         tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
         taskSessions: Array.isArray(parsed.taskSessions) ? parsed.taskSessions : [],
+        launchTokens: Array.isArray(parsed.launchTokens) ? parsed.launchTokens : [],
       };
     } catch (e) {
       this.data = initialData();
@@ -53,6 +55,7 @@ class MockDB {
             description: args[5],
             criteria: args[6],
             status: args[7],
+            specification: args[8] || null,
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
             completed_at: null,
@@ -84,6 +87,31 @@ class MockDB {
           return;
         }
 
+        if (normalized.includes('INSERT INTO launch_tokens')) {
+          this.data.launchTokens.push({
+            token: args[0],
+            taskId: args[1],
+            userId: args[2],
+            workspaceId: args[3],
+            parentSessionId: args[4],
+            createdAt: args[5],
+            expiresAt: args[6],
+            status: args[7] || 'active',
+          });
+          this.save();
+          return;
+        }
+
+        if (normalized.startsWith('UPDATE launch_tokens SET status = ? WHERE token = ?')) {
+          const [status, token] = args;
+          const found = this.data.launchTokens.find(t => t.token === token);
+          if (found) {
+            found.status = status;
+            this.save();
+          }
+          return;
+        }
+
         if (normalized.startsWith('UPDATE tasks SET status = ?')) {
           const [status, taskId] = args;
           const task = this.data.tasks.find(item => item.id === taskId);
@@ -112,6 +140,11 @@ class MockDB {
         }
       },
       get: (...args) => {
+        if (normalized.includes('SELECT * FROM launch_tokens WHERE token = ?')) {
+          const token = args[0];
+          return this.data.launchTokens.find(t => t.token === token) || null;
+        }
+
         if (normalized.includes('SELECT * FROM tasks WHERE workspaceId = ? ORDER BY created_at DESC LIMIT 1')) {
           const workspaceId = args[0];
           const workspaceTasks = this.data.tasks.filter(task => task.workspaceId === workspaceId);
@@ -139,6 +172,9 @@ class MockDB {
         return null;
       },
       all: () => {
+        if (normalized.includes('SELECT * FROM launch_tokens')) {
+          return [...this.data.launchTokens];
+        }
         if (normalized.includes('SELECT * FROM tasks ORDER BY')) {
           return [...this.data.tasks].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
         }
