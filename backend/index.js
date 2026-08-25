@@ -568,7 +568,7 @@ app.post('/api/tasks', rateLimiter(30), (req, res) => {
       status: TASK_STATUS.ACTIVE,
       specification: payload.specification,
       token: launchData.token,
-      url: `${req.protocol}://${req.get('host')}/?token=${launchData.token}`,
+      url: `${req.protocol}://${req.get('host')}/launch/${launchData.token}`,
       message: 'Task created successfully.'
     });
   } catch (error) {
