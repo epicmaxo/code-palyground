@@ -153,7 +153,7 @@ export default function Home() {
   const [isRunning, setIsRunning]       = useState(false);
   const [runMode, setRunMode] = useState<'idle' | 'running' | 'interactive'>('idle');
   const [showGradingPage, setShowGradingPage] = useState(false);
-  const [gradingData, setGradingData]   = useState<{ score: number; summary: string; failedAreas: string[]; improvementAreas: string[]; mode?: string; taskTitle?: string | null } | null>(null);
+  const [gradingData, setGradingData]   = useState<{ score: number; summary: string; failedAreas: string[]; improvementAreas: string[]; mode?: string; taskTitle?: string | null; returnUrl?: string | null } | null>(null);
   const [submissionState, setSubmissionState] = useState<'idle' | 'submitting' | 'grading' | 'passed' | 'failed'>('idle');
   const [workspaceActionError, setWorkspaceActionError] = useState<string | null>(null);
   const [executionError, setExecutionError] = useState<string | null>(null);
@@ -252,14 +252,8 @@ export default function Home() {
   }, [terminalHeight]);
 
   const triggerSessionExpiration = useCallback((reason?: string) => {
-    setSessionExpired(true);
-    setSessionExpiredReason(reason || 'Your authorized CodePlay launch session has expired.');
-    setSocketUrl(undefined);
-    setIsRunning(false);
-    setRunMode('idle');
-    if (typeof window !== 'undefined') {
-      window.localStorage.removeItem(ACTIVE_LAUNCH_TOKEN_KEY);
-    }
+    // Session expiration lockout disabled as per user request
+    console.log('Session expiration bypassed:', reason);
   }, []);
 
   // Countdown timer effect
@@ -718,6 +712,7 @@ export default function Home() {
         improvementAreas: data.improvementAreas || [],
         mode: data.mode,
         taskTitle: data.taskTitle || null,
+        returnUrl: data.returnUrl || null,
       });
       setSubmissionState((data.score || 0) >= 70 ? 'passed' : 'failed');
       setSubmissionsHistory(p => [data, ...p]);
@@ -1619,11 +1614,7 @@ export default function Home() {
             )}
 
             <div className="flex-1 overflow-hidden relative bg-[#090d16]">
-              {!workspaceReady ? (
-                <div className="w-full h-full flex items-center justify-center text-xs font-mono text-zinc-500">
-                  Authorizing CodePlay Launch Session...
-                </div>
-              ) : activePath ? (
+              {activePath ? (
                 <div className="w-full h-full flex flex-col">
                   <div className="flex-1 min-h-0">
                     <CodeEditor
@@ -1642,9 +1633,6 @@ export default function Home() {
                       <div className="flex items-center gap-4">
                         <span>UTF-8</span>
                         <span>Spaces: 4</span>
-                        <span className="flex items-center gap-1 text-emerald-400">
-                          <Clock size={11} /> Session Expires: {formatRemainingTime(remainingSeconds)}
-                        </span>
                       </div>
                       <div className="flex items-center gap-4">
                         <span className="text-zinc-300">
@@ -1953,6 +1941,16 @@ export default function Home() {
                         </ul>
                       </div>
                     </div>
+                    {gradingData.returnUrl && (
+                      <div className="mt-4 flex justify-center">
+                        <a 
+                          href={gradingData.returnUrl}
+                          className="px-6 py-3 rounded-xl bg-sky-500 text-black font-bold text-sm hover:bg-sky-400 transition-all shadow-lg flex items-center gap-2"
+                        >
+                          Return to Course <Bot size={16} />
+                        </a>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

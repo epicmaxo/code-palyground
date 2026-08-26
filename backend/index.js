@@ -226,7 +226,11 @@ function parseTaskPayload(body = {}) {
     criteria,
     requirements: Array.isArray(taskPayload.requirements) ? taskPayload.requirements : [],
     initialFiles: specification.initialFiles || (Array.isArray(body.initialFiles) ? body.initialFiles : []),
-    specification,
+    specification: {
+      ...specification,
+      callbackUrl: taskPayload.callbackUrl || body.callbackUrl || null,
+      returnUrl: taskPayload.returnUrl || body.returnUrl || null
+    },
     source: body.source || taskPayload.source || 'codeplay',
     externalUserId: body.externalUserId || userId,
     lessonId: body.lessonId || taskPayload.lessonId || null,
@@ -447,6 +451,10 @@ wss.on('connection', (ws, req) => {
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', uptime: process.uptime(), ts: Date.now() });
+});
+
+app.get('/launch/:token', (req, res) => {
+  res.redirect(`/?token=${req.params.token}`);
 });
 
 // ─── LAUNCH TOKEN API ENDPOINTS (Sections 70–72, 77–79) ────────────────────
@@ -865,13 +873,22 @@ app.post('/api/submit', authorizeLaunchToken, rateLimiter(30), async (req, res) 
       taskStatus: task && session ? (finalScore >= 70 ? TASK_STATUS.COMPLETED : TASK_STATUS.FAILED) : null,
       filename,
       language,
+      returnUrl: spec.returnUrl || null
     };
+
+    // If a callback URL was provided, fire the webhook with the evaluation results
+    if (spec.callbackUrl) {
+      fetch(spec.callbackUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(evaluationResult)
+      }).catch(err => console.error('Webhook dispatch failed:', err.message));
+    }
 
     const savedSubmission = saveSubmission(workspaceId, evaluationResult);
 
     if (task && session) {
-      const finalStatus = finalScore >= 70 ? TASK_STATUS.COMPLETED : TASK_STATUS.FAILED;
-      updateTaskLifecycle(task.id, session.sessionId, finalStatus);
+      updateTaskLifecycle(task.id, session.sessionId, evaluationResult.taskStatus);
 
       // Webhook callback to AI Learning App if task originated from learning app
       if (task.source === 'learning_app' || task.lessonId || session.lessonId) {

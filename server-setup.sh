@@ -112,9 +112,11 @@ ENV_FILE
 # Also write to backend/.env for local node access
 cp "${APP_DIR}/.env" "${APP_DIR}/backend/.env"
 
-# ── Create Workspaces Directory ───────────────────────────────────────────────
+# ── Create Workspaces Directory & DB ───────────────────────────────────────────────
 mkdir -p "${APP_DIR}/backend/workspaces"
 chmod 777 "${APP_DIR}/backend/workspaces"
+touch "${APP_DIR}/backend/data.json"
+chmod 666 "${APP_DIR}/backend/data.json"
 
 # ── Start Application ─────────────────────────────────────────────────────────
 echo "[VM] Starting Docker Compose stack..."

@@ -189,7 +189,7 @@ export default function TerminalWindow({ socketUrl, sessionLabel, isRunning = fa
     return () => {
       disconnectSocket();
     };
-  }, [disconnectSocket, fitTerminal, isReady, onSessionStateChange, sessionLabel, socketUrl, writeLine]);
+  }, [disconnectSocket, fitTerminal, isReady, sessionLabel, socketUrl, writeLine]);
 
   const handleResetView = useCallback(() => {
     termRef.current?.clear();
