@@ -487,7 +487,7 @@ app.post('/api/launch', rateLimiter(30), (req, res) => {
 
 app.get('/api/launch/:token', rateLimiter(120), (req, res) => {
   try {
-    const verification = verifyLaunchToken(req.params.token);
+    const verification = verifyLaunchTokenEngine(req.params.token);
     if (!verification.valid) {
       return res.status(401).json({
         expired: verification.expired,
