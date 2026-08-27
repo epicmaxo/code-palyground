@@ -568,6 +568,10 @@ app.post('/api/tasks', rateLimiter(30), (req, res) => {
       parentSessionId: payload.sessionId,
     });
     
+    const host = req.get('host') || '';
+    const frontendHost = host.includes(':4000') ? host.replace(':4000', '') : host;
+    const baseUrl = process.env.FRONTEND_URL || `${req.protocol}://${frontendHost}`;
+
     res.json({
       taskId: payload.taskId,
       sessionId: payload.sessionId,
@@ -576,7 +580,7 @@ app.post('/api/tasks', rateLimiter(30), (req, res) => {
       status: TASK_STATUS.ACTIVE,
       specification: payload.specification,
       token: launchData.token,
-      url: `${req.protocol}://${req.get('host')}/launch/${launchData.token}`,
+      url: `${baseUrl}/launch/${launchData.token}`,
       message: 'Task created successfully.'
     });
   } catch (error) {
