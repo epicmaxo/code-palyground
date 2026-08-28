@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
 
-export default function LaunchPage({ params }: { params: { token: string } }) {
-  redirect(`/?token=${params.token}`);
+export default async function LaunchPage({ params }: { params: Promise<{ token: string }> }) {
+  const resolvedParams = await params;
+  redirect(`/?token=${resolvedParams.token}`);
 }

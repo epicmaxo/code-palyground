@@ -69,8 +69,8 @@ function authorizeLaunchToken(req, res, next) {
     return res.status(401).json({ expired: false, error: 'Unauthorized: Launch token missing.' });
   }
 
-  const verification = verifyLaunchToken(launchToken);
-  if (!verification.valid) {
+  const verification = verifyLaunchTokenEngine(launchToken);
+  if (!verification || !verification.valid) {
     return res.status(401).json({ expired: verification.expired, error: verification.error });
   }
 
@@ -361,8 +361,8 @@ wss.on('connection', (ws, req) => {
     return;
   }
 
-  const verification = verifyLaunchToken(launchToken);
-  if (!verification.valid) {
+  const verification = verifyLaunchTokenEngine(launchToken);
+  if (!verification || !verification.valid) {
     ws.send(`\x1b[31m[System] ${verification.error}\x1b[0m\r\n`);
     ws.close(4001, 'Session Expired');
     return;
@@ -724,13 +724,15 @@ app.put('/api/workspaces/:id/rename', authorizeLaunchToken, (req, res) => {
 });
 
 // ─── Layered Deterministic Checks Helper (Section 35) ─────────────────────
-function runLayeredDeterministicChecks(spec, allFiles) {
+function runLayeredDeterministicChecks(spec, allFiles, language = 'html') {
   const fileMap = {};
   for (const f of allFiles) {
     fileMap[f.path] = f.content || '';
   }
 
-  const requiredFiles = spec.requiredFiles || ['index.html', 'styles.css'];
+  const defaultMainFile = language === 'python' ? 'script.py' : (language === 'html' ? 'index.html' : 'index.js');
+  const defaultRequiredFiles = language === 'html' ? ['index.html', 'styles.css'] : [defaultMainFile];
+  const requiredFiles = spec.requiredFiles || defaultRequiredFiles;
   const testCases = spec.testCases || [];
 
   const requiredFilesDetails = requiredFiles.map(reqFile => {
@@ -808,13 +810,15 @@ app.post('/api/submit', authorizeLaunchToken, rateLimiter(30), async (req, res) 
       return res.status(400).json({ error: 'No code found to review in workspace.' });
     }
 
-    let spec = { requiredFiles: ['index.html', 'styles.css'], testCases: [] };
+    const defaultMainFile = language === 'python' ? 'script.py' : (language === 'html' ? 'index.html' : 'index.js');
+    const defaultRequiredFiles = language === 'html' ? ['index.html', 'styles.css'] : [defaultMainFile];
+    let spec = { requiredFiles: defaultRequiredFiles, testCases: [] };
     if (task?.specification) {
       try { spec = JSON.parse(task.specification); } catch {}
     }
 
     // Layer 1–3: Execute Deterministic Checks
-    const deterministicResults = runLayeredDeterministicChecks(spec, allFiles);
+    const deterministicResults = runLayeredDeterministicChecks(spec, allFiles, language);
 
     ensureAiConfigured();
 
